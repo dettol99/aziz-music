@@ -7,6 +7,7 @@ struct PlayerView: View {
     @State var mode = 0 // 0 lyrics, 1 queue
     @AppStorage("lyricsSize") var lyricsSize = 36.0
     @State var dominant = Color(red: 0.25, green: 0.12, blue: 0.2)
+    @State var dominantBottom = Color(red: 0.18, green: 0.09, blue: 0.15)
 
     // وقت الكلمات = وقت المشغّل الحقيقي (بلا تقديم مصطنع يسبق الغناء)
     var lyricTime: Double { clock.time }
@@ -29,9 +30,9 @@ struct PlayerView: View {
         GeometryReader { geo in
             ZStack {
                 // خلفية متناسقة مع البوستر: لون مستخرج من الغلاف يملأ الشاشة
-                Color.black.ignoresSafeArea()
-                LinearGradient(colors: [dominant, dominant.opacity(0.85),
-                                        Color.black.opacity(0.88)],
+                // من ألوان البوستر نفسه: فاتح = خلفية فاتحة كلها، غامق = أغمق شوي،
+                // بلا ظل أسود ثابت من تحت
+                LinearGradient(colors: [dominant, dominantBottom],
                                startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
                 .animation(.easeInOut(duration: 0.8), value: dominant)
@@ -155,7 +156,7 @@ CachedImage(url: player.current?.artwork)
             }
             .onChange(of: activeIndex) { _, v in
                 guard v >= 0 else { return }
-                withAnimation(.spring(response: 0.55, dampingFraction: 0.9)) {
+                withAnimation(.spring(response: 0.75, dampingFraction: 0.92)) {
                     proxy.scrollTo(v, anchor: .center)
                 }
             }
@@ -242,16 +243,28 @@ CachedImage(url: t.artwork)
         else if let (data, _) = try? await URLSession.shared.data(from: u) { img = UIImage(data: data) }
         else { img = nil }
         guard let img, let cg = img.cgImage else { return }
-        let ctx = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-                            space: CGColorSpaceCreateDeviceRGB(),
+        // متوسط ألوان البوستر من شبكة 16×16
+        let n = 16
+        let ctx = CGContext(data: nil, width: n, height: n, bitsPerComponent: 8,
+                            bytesPerRow: n * 4, space: CGColorSpaceCreateDeviceRGB(),
                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-        ctx?.draw(cg, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        ctx?.draw(cg, in: CGRect(x: 0, y: 0, width: n, height: n))
         guard let buf = ctx?.data else { return }
-        let px = buf.bindMemory(to: UInt8.self, capacity: 4)
+        let px = buf.bindMemory(to: UInt8.self, capacity: n * n * 4)
+        var r = 0.0, g = 0.0, b = 0.0
+        for i in 0..<(n * n) {
+            r += Double(px[i * 4]); g += Double(px[i * 4 + 1]); b += Double(px[i * 4 + 2])
+        }
+        let avg = UIColor(red: r / Double(n * n) / 255, green: g / Double(n * n) / 255,
+                          blue: b / Double(n * n) / 255, alpha: 1)
+        var h: CGFloat = 0, sat: CGFloat = 0, bri: CGFloat = 0, a: CGFloat = 0
+        avg.getHue(&h, saturation: &sat, brightness: &bri, alpha: &a)
+        // إضاءة البوستر كما هي تقريبًا: الفاتح يبقى فاتحًا والغامق يغمق شوي بس
+        let topBri = min(max(bri, 0.34), 0.82)
+        let satC = min(sat * 1.15, 0.72)
         withAnimation(.easeInOut(duration: 0.8)) {
-            dominant = Color(red: Double(px[0]) / 255 * 0.72,
-                             green: Double(px[1]) / 255 * 0.72,
-                             blue: Double(px[2]) / 255 * 0.72)
+            dominant = Color(hue: h, saturation: satC, brightness: topBri)
+            dominantBottom = Color(hue: h, saturation: satC, brightness: topBri * 0.86)
         }
     }
 
@@ -291,7 +304,10 @@ struct LyricLineView: View {
         }
         .frame(height: measuredHeight)
         .blur(radius: state == .active ? 0 : min(Double(distance) * 1.0, 3.2))
-        .animation(.easeInOut(duration: 0.35), value: state == .active)
+        .scaleEffect(state == .active ? 1 : 0.98, anchor: .leading)
+        .opacity(state == .active ? 1 : 0.92)
+        .animation(.spring(response: 0.65, dampingFraction: 0.92), value: state == .active)
+        .animation(.spring(response: 0.65, dampingFraction: 0.92), value: distance)
     }
 
     // موضع التعبئة بالحروف (كسري) عند لحظة معينة
@@ -364,6 +380,11 @@ struct LyricLineView: View {
                     c.scaleBy(x: scale, y: scale)
                     c.translateBy(x: -unit.center.x, y: -unit.center.y)
                 }
+                // شادو خفيف ورا النص مثل Octave
+                c.draw(Text(unit.text)
+                        .font(.system(size: fontSize, weight: .bold))
+                        .foregroundColor(.black.opacity(alpha * 0.32)),
+                       at: CGPoint(x: unit.center.x, y: unit.center.y + 2.5), anchor: .center)
                 c.draw(Text(unit.text)
                         .font(.system(size: fontSize, weight: .bold))
                         .foregroundColor(.white.opacity(alpha)),
