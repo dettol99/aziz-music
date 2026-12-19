@@ -43,7 +43,7 @@ private func searchOnce(_ query: String, track: Track) async -> [YTMatch] {
         var score = abs(m.duration - target)
         let t = m.title.lowercased()
         if t.contains("official audio") { score -= 15 }
-        if t.contains("- topic") { score -= 15 }
+        if t.contains("topic") { score -= 20 }
         if t.contains("official video") || t.contains("official music video") { score += 15 }
         if t.contains("lyrics") || t.contains("live") || t.contains("cover") || t.contains("remix") { score += 20 }
         return (m, score)
@@ -56,11 +56,12 @@ private func collectVideos(_ node: Any, into found: inout [YTMatch]) {
         if let vr = dict["videoRenderer"] as? [String: Any],
            let vid = vr["videoId"] as? String {
             let title = ((vr["title"] as? [String: Any])?["runs"] as? [[String: Any]])?.first?["text"] as? String ?? ""
+            let owner = ((vr["ownerText"] as? [String: Any])?["runs"] as? [[String: Any]])?.first?["text"] as? String ?? ""
             let lenText = (vr["lengthText"] as? [String: Any])?["simpleText"] as? String ?? ""
             let parts = lenText.split(separator: ":").compactMap { Double($0) }
             var dur = 0.0
             for p in parts { dur = dur * 60 + p }
-            if dur > 0 { found.append(YTMatch(videoId: vid, title: title, duration: dur)) }
+            if dur > 0 { found.append(YTMatch(videoId: vid, title: title + " | " + owner, duration: dur)) }
         }
         for v in dict.values { collectVideos(v, into: &found) }
     } else if let arr = node as? [Any] {
@@ -93,7 +94,7 @@ final class YTEngine: NSObject, ObservableObject, WKScriptMessageHandler {
         },250);
         setInterval(function(){
           var t=document.body?document.body.innerText:'';
-          if((t.indexOf('unavailable')>=0||t.indexOf('Error code')>=0)&&!window.__err){
+          if((t.indexOf('unavailable')>=0||t.indexOf('Error code')>=0||t.indexOf('152')>=0)&&!window.__err){
             window.__err=true;
             window.webkit.messageHandlers.yt.postMessage({type:'error'});}
         },500);
