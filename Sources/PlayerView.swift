@@ -105,7 +105,7 @@ CachedImage(url: player.current?.artwork)
                 modeButton(icon: "headphones", tag: 2)
                 modeButton(icon: "list.bullet", tag: 1)
             }
-            if player.isFull || player.loadingFull {
+            if player.current != nil {
                 YTView().frame(width: 200, height: 112)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.3), lineWidth: 1))
