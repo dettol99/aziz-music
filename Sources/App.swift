@@ -84,16 +84,25 @@ struct ContentView: View {
         GeometryReader { geo in
             ZStack {
                 GlassBackground()
-                HStack(spacing: 0) {
-                    sidebar.frame(width: 262, height: geo.size.height)
-                    detail.frame(width: geo.size.width - 262, height: geo.size.height)
+                // الرئيسية تنكمش وتُعتّم خلف المشغّل، وحركة واحدة متناسقة فتحًا وإغلاقًا
+                Group {
+                    HStack(spacing: 0) {
+                        sidebar.frame(width: 262, height: geo.size.height)
+                        detail.frame(width: geo.size.width - 262, height: geo.size.height)
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
                 }
-                .frame(width: geo.size.width, height: geo.size.height)
+                .scaleEffect(showPlayer ? 0.96 : 1)
+                .overlay(Color.black.opacity(showPlayer ? 0.35 : 0).ignoresSafeArea())
+                .animation(.spring(response: 0.55, dampingFraction: 0.88), value: showPlayer)
                 if showPlayer {
-                    PlayerView(clock: player.clock) { showPlayer = false }
-                        .environmentObject(player)
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    PlayerView(clock: player.clock) {
+                        withAnimation(.spring(response: 0.55, dampingFraction: 0.88)) { showPlayer = false }
+                    }
+                    .environmentObject(player)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .transition(.move(edge: .bottom))
+                    .zIndex(1)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
@@ -103,7 +112,7 @@ struct ContentView: View {
             if player.current != nil, !showPlayer {
                 HStack(spacing: 0) {
                     Spacer().frame(width: 262)
-                    MiniPlayer { showPlayer = true }
+                    MiniPlayer { withAnimation(.spring(response: 0.55, dampingFraction: 0.88)) { showPlayer = true } }
                         .padding(.horizontal, 16)
                         .padding(.bottom, 10)
                 }
@@ -123,12 +132,14 @@ struct ContentView: View {
                     scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape))
                 }
             }
-            if args.contains("-demoPlayer") {
-                let tracks = await searchTracks("Dua Lipa New Rules")
+            if args.contains("-demoPlayer") || args.contains("-demoLight") || args.contains("-demoDark") {
+                let term = args.contains("-demoLight") ? "Olivia Rodrigo stupid song"
+                         : args.contains("-demoDark") ? "Adele Skyfall" : "Dua Lipa New Rules"
+                let tracks = await searchTracks(term)
                 if let first = tracks.first {
                     player.play(first, in: tracks)
                     try? await Task.sleep(nanoseconds: 3_000_000_000)
-                    showPlayer = true
+                    withAnimation(.spring(response: 0.55, dampingFraction: 0.88)) { showPlayer = true }
                 }
             }
             if args.contains("-demoHome") {
