@@ -340,6 +340,7 @@ struct HomeView: View {
             if hits.isEmpty { hits = await searchTracks("top hits 2026"); if player.heroArtwork == nil { player.heroArtwork = hits.first?.artwork } }
             if arabic.isEmpty { arabic = await searchTracks("Arabic pop hits") }
             if fresh.isEmpty { fresh = await searchTracks("new pop releases") }
+            player.prefetch(hits + arabic) // حلّ مسبق حتى تبدأ الأغنية فورًا عند الضغط
         }
     }
 
