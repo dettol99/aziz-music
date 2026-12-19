@@ -248,8 +248,17 @@ func probeStream(_ url: URL) async -> Bool {
 
 // مصدر بديل للأغنية الكاملة: JioSaavn عبر واجهة بحث عامة، رابط m4a مباشر.
 func fetchSaavnURL(_ track: Track) async -> URL? {
+    // بحث بالفنان والعنوان، ثم بالعنوان وحده: بعض الأغاني الأصلية (Adele)
+    // لا تظهر إلا بالعنوان، والفلترة الصارمة تحت تحمي من الكفر/الكاريوكي
+    for query in ["\(track.artistName) \(track.trackName)", track.trackName] {
+        if let u = await fetchSaavnOnce(query, track: track) { return u }
+    }
+    return nil
+}
+
+private func fetchSaavnOnce(_ query: String, track: Track) async -> URL? {
     var comps = URLComponents(string: "https://jiosaavn-api-privatecvc2.vercel.app/search/songs")!
-    comps.queryItems = [.init(name: "query", value: "\(track.artistName) \(track.trackName)")]
+    comps.queryItems = [.init(name: "query", value: query)]
     guard let url = comps.url,
           let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 5)),
           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
