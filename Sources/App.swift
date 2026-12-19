@@ -127,14 +127,17 @@ struct ContentView: View {
         }
         .task {
             let args = ProcessInfo.processInfo.arguments
-            if args.contains("-demoPlayer") || args.contains("-demoHome") {
+            if args.contains(where: { $0.hasPrefix("-demo") }) {
                 if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
                     scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape))
                 }
             }
-            if args.contains("-demoPlayer") || args.contains("-demoLight") || args.contains("-demoDark") {
+            if args.contains("-demoPlayer") || args.contains("-demoLight")
+                || args.contains("-demoDark") || args.contains("-demoAdele") {
                 let term = args.contains("-demoLight") ? "Olivia Rodrigo stupid song"
-                         : args.contains("-demoDark") ? "Adele Skyfall" : "Dua Lipa New Rules"
+                         : args.contains("-demoDark") ? "Adele Skyfall"
+                         : args.contains("-demoAdele") ? "Adele Someone Like You"
+                         : "Dua Lipa New Rules"
                 let tracks = await searchTracks(term)
                 if let first = tracks.first {
                     player.play(first, in: tracks)
