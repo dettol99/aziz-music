@@ -10,10 +10,28 @@ struct YTMatch {
 // Search YouTube via the public Innertube endpoint (no API key) and pick
 // the video whose duration best matches the track.
 func searchYouTube(_ track: Track) async -> [YTMatch] {
-    // بحث واحد أولًا (الأسرع)، والثاني فقط إن لم يوجد مرشح مطابق المدة
-    let first = await searchOnce("\(track.artistName) \(track.trackName) official audio -karaoke -instrumental", track: track)
-    if !first.isEmpty { return first }
-    return await searchOnce("\(track.artistName) \(track.trackName) -karaoke -instrumental", track: track)
+    // البحثان بالتوازي لا بالتتابع: التتابع كان يضاعف زمن الجلب عند فشل
+    // الأول (Adele تأخرت ~16 ثانية)، والثاني يجلب الرسمي من قناة الفنان
+    async let a = searchOnce("\(track.artistName) \(track.trackName) official audio -karaoke -instrumental", track: track)
+    async let b = searchOnce("\(track.artistName) \(track.trackName) -karaoke -instrumental", track: track)
+    let (first, second) = await (a, b)
+    var seen = Set<String>(); var merged: [YTMatch] = []
+    for m in first + second where !seen.contains(m.videoId) {
+        seen.insert(m.videoId); merged.append(m)
+    }
+    // الأقرب مدة والأكثر رسمية أولًا (الترتيب داخل كل بحث محفوظ بالدرجة)
+    return merged.sorted { score($0, track: track) < score($1, track: track) }
+}
+
+private func score(_ m: YTMatch, track: Track) -> Double {
+    var s = abs(m.duration - track.duration)
+    let t = m.title.lowercased()
+    if t.contains("official audio") { s -= 15 }
+    if t.contains("topic") { s -= 20 }
+    if t.contains("official video") || t.contains("official music video") { s -= 10 }
+    if t.contains("| " + track.artistName.lowercased()) { s -= 25 } // قناة الفنان نفسه
+    if t.contains("lyrics") { s += 20 }
+    return s
 }
 
 
@@ -42,13 +60,15 @@ func isAlternateVersion(_ text: String, track: Track) -> Bool {
                     "originally performed", "in the style of", "mashup", "bootleg",
                     "alternate", "demo version", "bass boosted", "8d audio",
                     "piano version", "guitar version", "karaoke version",
+                    "432hz", "432 hz", "pitched", "high pitched", "low pitched",
+                    "chipmunk", "deep voice", "screwed", "chopped",
                     "ريمكس", "نسخة حية", "مسرعة", "مبطأة"]
     return keywords.contains { t.contains($0) && !own.contains($0) }
 }
 
 private func searchOnce(_ query: String, track: Track) async -> [YTMatch] {
     guard let url = URL(string: "https://www.youtube.com/youtubei/v1/search?prettyPrint=false") else { return [] }
-    var req = URLRequest(url: url, timeoutInterval: 5)
+    var req = URLRequest(url: url, timeoutInterval: 3.5)
     req.httpMethod = "POST"
     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
     let body: [String: Any] = [
@@ -66,22 +86,16 @@ private func searchOnce(_ query: String, track: Track) async -> [YTMatch] {
         !isKaraokeOrInstrumental($0.title, track: track)
             && !isAlternateVersion($0.title, track: track)
     }
-    let scored = clean.map { m -> (YTMatch, Double) in
-        var score = abs(m.duration - target)
-        let t = m.title.lowercased()
-        if t.contains("official audio") { score -= 15 }
-        if t.contains("topic") { score -= 20 }
-        if t.contains("official video") || t.contains("official music video") { score += 15 }
-        if t.contains("lyrics") { score += 20 }
-        return (m, score)
-    }.sorted { $0.1 < $1.1 }
+    let scored = clean.map { ($0, score($0, track: track)) }
+        .sorted { $0.1 < $1.1 }
     // مدة دقيقة: ±3 ثوانٍ عمومًا، وحتى ±6 فقط لقناة Topic/الصوت الرسمي
     // (نسخة بترتيب مختلف قد تطابق المدة تقريبًا وتفسد تركيب الكلمات)
     return scored.filter { m, _ in
         guard target > 0 else { return false }
         let diff = abs(m.duration - target)
         let t = m.title.lowercased()
-        return diff <= 3 || (diff <= 6 && (t.contains("topic") || t.contains("official audio")))
+        return diff <= 3 || (diff <= 6 && (t.contains("topic") || t.contains("official audio")
+            || t.contains("| " + track.artistName.lowercased())))
     }.map { $0.0 }
 }
 
@@ -125,7 +139,7 @@ enum VisitorData {
         }
         guard let url = URL(string: "https://www.youtube.com/sw.js_data"),
               let (data, _) = try? await URLSession.shared.data(
-                  for: URLRequest(url: url, timeoutInterval: 5)),
+                  for: URLRequest(url: url, timeoutInterval: 3.5)),
               let text = String(data: data, encoding: .utf8) else { return nil }
         let jsonText = text.hasPrefix(")]}'") ? String(text.drop(while: { $0 != "\n" }).dropFirst()) : text
         guard let jsonData = jsonText.data(using: .utf8),
@@ -159,23 +173,26 @@ private enum PlayerReply {
     case failed
 }
 
-func fetchYouTubeStream(videoId: String) async -> YouTubeStream? {
+func fetchYouTubeStream(videoId: String, expectedDuration: Double) async -> YouTubeStream? {
     guard let vd = await VisitorData.get() else { return nil }
-    switch await playerRequest(videoId: videoId, visitorData: vd) {
+    switch await playerRequest(videoId: videoId, visitorData: vd,
+                               expectedDuration: expectedDuration) {
     case .ok(let stream): return stream
     case .failed: return nil
     case .loginRequired:
         // تجديد visitorData وإعادة محاولة مرة واحدة
         guard let fresh = await VisitorData.get(forceRefresh: true),
-              case .ok(let stream) = await playerRequest(videoId: videoId, visitorData: fresh)
+              case .ok(let stream) = await playerRequest(videoId: videoId, visitorData: fresh,
+                                                         expectedDuration: expectedDuration)
         else { return nil }
         return stream
     }
 }
 
-private func playerRequest(videoId: String, visitorData vd: String) async -> PlayerReply {
+private func playerRequest(videoId: String, visitorData vd: String,
+                           expectedDuration: Double) async -> PlayerReply {
     guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else { return .failed }
-    var req = URLRequest(url: url, timeoutInterval: 5)
+    var req = URLRequest(url: url, timeoutInterval: 3.5)
     req.httpMethod = "POST"
     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
     req.setValue("101", forHTTPHeaderField: "X-YouTube-Client-Name")
@@ -198,6 +215,13 @@ private func playerRequest(videoId: String, visitorData vd: String) async -> Pla
     let status = (root["playabilityStatus"] as? [String: Any])?["status"] as? String
     if status == "LOGIN_REQUIRED" { return .loginRequired }
     guard status == "OK", let sd = root["streamingData"] as? [String: Any] else { return .failed }
+    // طول الفيديو الحقيقي من رد المشغّل نفسه: مدة البحث قد تكذب (Adele
+    // ظهرت 4:45 بالبحث وبثّها 9:29 فتكررت الأغنية) — أي انحراف كبير مرفوض
+    if expectedDuration > 0,
+       let lenText = (root["videoDetails"] as? [String: Any])?["lengthSeconds"] as? String,
+       let len = Double(lenText), abs(len - expectedDuration) > 8 {
+        return .failed
+    }
     let hls = (sd["hlsManifestUrl"] as? String).flatMap(URL.init(string:))
     let formats = sd["adaptiveFormats"] as? [[String: Any]] ?? []
     let audio = formats.filter {
@@ -222,7 +246,7 @@ func fetchSaavnURL(_ track: Track) async -> URL? {
     var comps = URLComponents(string: "https://jiosaavn-api-privatecvc2.vercel.app/search/songs")!
     comps.queryItems = [.init(name: "query", value: "\(track.artistName) \(track.trackName)")]
     guard let url = comps.url,
-          let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 5)),
+          let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 3.5)),
           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let d = root["data"] as? [String: Any],
           let results = d["results"] as? [[String: Any]] else { return nil }
