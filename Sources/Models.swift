@@ -342,17 +342,20 @@ final class Player: ObservableObject {
         qc.queryItems = [.init(name: "q", value: "\(track.artistName) \(track.trackName)")]
         if let url = qc.url,
            let (data, _) = try? await URLSession.shared.data(from: url),
-           let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
-           let best = arr.filter {
-               ($0["syncedLyrics"] as? String)?.isEmpty == false
-                   && abs(($0["duration"] as? Double ?? 0) - track.duration) <= 4
-                   && !isAlternateVersion(
-                       (($0["trackName"] as? String) ?? "") + " "
-                           + (($0["albumName"] as? String) ?? ""), track: track)
-           }.sorted { abs(($0["duration"] as? Double ?? 0) - track.duration)
-                    < abs(($1["duration"] as? Double ?? 0) - track.duration) }.first,
-           let synced = best["syncedLyrics"] as? String {
-            lyrics = parseLRC(synced)
+           let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+            let cands = arr.filter { item in
+                (item["syncedLyrics"] as? String)?.isEmpty == false
+                    && abs((item["duration"] as? Double ?? 0) - track.duration) <= 4
+                    && !isAlternateVersion(
+                        ((item["trackName"] as? String) ?? "") + " "
+                            + ((item["albumName"] as? String) ?? ""), track: track)
+            }.sorted { a, b in
+                abs((a["duration"] as? Double ?? 0) - track.duration)
+                    < abs((b["duration"] as? Double ?? 0) - track.duration)
+            }
+            if let synced = cands.first?["syncedLyrics"] as? String {
+                lyrics = parseLRC(synced)
+            }
         }
     }
 
