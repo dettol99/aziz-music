@@ -89,11 +89,6 @@ struct ContentView: View {
                     detail.frame(width: geo.size.width - 262, height: geo.size.height)
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
-                if player.current != nil, !showPlayer {
-                    MiniPlayer { showPlayer = true }
-                        .frame(width: geo.size.width - 262 - 32)
-                        .position(x: 262 + (geo.size.width - 262) / 2, y: geo.size.height - 38)
-                }
                 if showPlayer {
                     PlayerView(clock: player.clock) { showPlayer = false }
                         .environmentObject(player)
@@ -104,6 +99,16 @@ struct ContentView: View {
             .frame(width: geo.size.width, height: geo.size.height)
             .clipped()
         }
+        .overlay(alignment: .bottom) {
+            if player.current != nil, !showPlayer {
+                HStack(spacing: 0) {
+                    Spacer().frame(width: 262)
+                    MiniPlayer { showPlayer = true }
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 10)
+                }
+            }
+        }
         .ignoresSafeArea(.container, edges: .bottom)
         .preferredColorScheme(.dark)
         .tint(.white)
@@ -113,11 +118,16 @@ struct ContentView: View {
         }
         .task {
             let args = ProcessInfo.processInfo.arguments
+            if args.contains("-demoPlayer") || args.contains("-demoHome") {
+                if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
+                    scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape))
+                }
+            }
             if args.contains("-demoPlayer") {
                 let tracks = await searchTracks("Dua Lipa New Rules")
                 if let first = tracks.first {
                     player.play(first, in: tracks)
-                    try? await Task.sleep(nanoseconds: 6_000_000_000)
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
                     showPlayer = true
                 }
             }
@@ -192,8 +202,12 @@ struct MiniPlayer: View {
             }
             Spacer()
             Button { player.previous() } label: { Image(systemName: "backward.fill") }
-            Button { player.toggle() } label: {
-                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.title2)
+            if player.loadingFull {
+                ProgressView().tint(.white).frame(width: 28)
+            } else {
+                Button { player.toggle() } label: {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.title2)
+                }
             }
             Button { player.next() } label: { Image(systemName: "forward.fill") }
             Button { open() } label: { Image(systemName: "chevron.up").font(.caption.bold()) }
