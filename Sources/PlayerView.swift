@@ -3,7 +3,7 @@ import SwiftUI
 struct PlayerView: View {
     @EnvironmentObject var player: Player
     @ObservedObject var clock: PlaybackClock
-    @Environment(\.dismiss) var dismiss
+    var onClose: () -> Void = {}
     @State var mode = 0 // 0 lyrics, 1 queue
     @AppStorage("lyricsSize") var lyricsSize = 36.0
 
@@ -16,10 +16,15 @@ struct PlayerView: View {
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                CachedImage(url: player.current?.artwork)
-                .frame(width: geo.size.width, height: geo.size.height)
-                .blur(radius: 60).overlay(Color.black.opacity(0.25))
+                LinearGradient(colors: [Color(red: 0.16, green: 0.08, blue: 0.22),
+                                        Color(red: 0.10, green: 0.10, blue: 0.28),
+                                        Color(red: 0.22, green: 0.10, blue: 0.16)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
                 .ignoresSafeArea()
+                Circle().fill(.purple.opacity(0.35)).frame(width: 520).blur(radius: 160)
+                    .offset(x: -geo.size.width * 0.32, y: -geo.size.height * 0.32)
+                Circle().fill(.pink.opacity(0.28)).frame(width: 460).blur(radius: 160)
+                    .offset(x: geo.size.width * 0.36, y: geo.size.height * 0.34)
 
                 if geo.size.width > geo.size.height {
                     HStack(spacing: 32) {
@@ -36,7 +41,7 @@ struct PlayerView: View {
         }
         .foregroundStyle(.white)
         .overlay(alignment: .topLeading) {
-            Button { dismiss() } label: {
+            Button { onClose() } label: {
                 Image(systemName: "chevron.down").font(.headline)
                     .padding(10).background(.ultraThinMaterial, in: Circle())
             }.padding(18)
@@ -70,7 +75,7 @@ CachedImage(url: player.current?.artwork)
                 .tint(.white)
                 HStack {
                     Text(fmt(clock.time)).font(.system(size: 11))
-                    Spacer(); Text(player.loadingFull ? "جارٍ جلب الكاملة…" : (player.isFull ? "كاملة · YouTube" : "معاينة ٣٠ ثانية")).font(.system(size: 11)).opacity(0.8); Spacer()
+                    Spacer(); Text(player.loadingFull ? "جارٍ جلب الكاملة…" : (player.isFull ? "كاملة · YouTube" : (player.fullError ?? "معاينة ٣٠ ثانية"))).font(.system(size: 11)).opacity(0.8); Spacer()
                     Text("-" + fmt(max(clock.duration - clock.time, 0))).font(.system(size: 11))
                 }
             }.frame(width: width)
@@ -100,6 +105,11 @@ CachedImage(url: player.current?.artwork)
                 modeButton(icon: "headphones", tag: 2)
                 modeButton(icon: "list.bullet", tag: 1)
             }
+            if player.isFull || player.loadingFull {
+                YTView().frame(width: 200, height: 112)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.3), lineWidth: 1))
+            }
         }
     }
 
@@ -118,7 +128,7 @@ CachedImage(url: player.current?.artwork)
     var lyricsPane: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 30) {
                     if player.lyrics.isEmpty {
                         Text("الكلمات غير متوفرة لهذي الأغنية")
                             .font(.system(size: 28, weight: .bold)).opacity(0.7)
@@ -144,16 +154,21 @@ CachedImage(url: player.current?.artwork)
         let progress = active ? min(max((clock.time - line.time) / max(nextTime - line.time, 0.1), 0), 1) : 0
         let words = line.text.split(separator: " ").map(String.init)
         let lit = Int(progress * Double(words.count))
-        return HStack(spacing: 8) {
-            ForEach(Array(words.enumerated()), id: \.offset) { wi, w in
-                Text(w)
-                    .foregroundStyle(active ? (wi < lit ? .white : .white.opacity(0.45))
-                                            : .white.opacity(distance == 1 ? 0.55 : 0.3))
-            }
+        var attr = AttributedString()
+        for (wi, w) in words.enumerated() {
+            var run = AttributedString(w + (wi < words.count - 1 ? " " : ""))
+            run.foregroundColor = active
+                ? (wi < lit ? .white : .white.opacity(0.45))
+                : .white.opacity(distance == 1 ? 0.55 : 0.32)
+            attr += run
         }
-        .font(.system(size: lyricsSize, weight: .bold))
-        .blur(radius: active ? 0 : min(Double(distance) * 1.2, 4))
-        .animation(.easeInOut(duration: 0.25), value: activeIndex)
+        return Text(attr)
+            .font(.system(size: lyricsSize, weight: .bold))
+            .lineSpacing(10)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .blur(radius: active ? 0 : min(Double(distance) * 1.1, 3.5))
+            .animation(.easeInOut(duration: 0.25), value: activeIndex)
     }
 
     var queuePane: some View {
