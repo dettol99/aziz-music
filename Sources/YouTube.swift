@@ -10,17 +10,10 @@ struct YTMatch {
 // Search YouTube via the public Innertube endpoint (no API key) and pick
 // the video whose duration best matches the track.
 func searchYouTube(_ track: Track) async -> [YTMatch] {
-    // بحثان بالتوازي بدل ثلاثة بالتتابع
-    let queries = ["\(track.artistName) \(track.trackName) official audio",
-                   "\(track.artistName) \(track.trackName)"]
-    return await withTaskGroup(of: [YTMatch].self) { group in
-        for q in queries { group.addTask { await searchOnce(q, track: track) } }
-        var out: [YTMatch] = []
-        for await batch in group {
-            for m in batch where !out.contains(where: { $0.videoId == m.videoId }) { out.append(m) }
-        }
-        return Array(out.prefix(6))
-    }
+    // بحث واحد أولًا (الأسرع)، والثاني فقط إن لم يوجد مرشح مطابق المدة
+    let first = await searchOnce("\(track.artistName) \(track.trackName) official audio", track: track)
+    if !first.isEmpty { return first }
+    return await searchOnce("\(track.artistName) \(track.trackName)", track: track)
 }
 
 private func searchOnce(_ query: String, track: Track) async -> [YTMatch] {
@@ -48,7 +41,8 @@ private func searchOnce(_ query: String, track: Track) async -> [YTMatch] {
         if t.contains("lyrics") || t.contains("live") || t.contains("cover") || t.contains("remix") { score += 20 }
         return (m, score)
     }.sorted { $0.1 < $1.1 }
-    return scored.filter { target == 0 || abs($0.0.duration - target) <= 45 }.map { $0.0 }
+    // رفض أي مرشح تختلف مدته عن الأغنية بأكثر من ١٠ ثوانٍ
+    return scored.filter { target > 0 && abs($0.0.duration - target) <= 10 }.map { $0.0 }
 }
 
 private func collectVideos(_ node: Any, into found: inout [YTMatch]) {
@@ -195,12 +189,15 @@ func fetchSaavnURL(_ track: Track) async -> URL? {
     let scored = results.compactMap { r -> (Double, String)? in
         guard let name = r["name"] as? String,
               let links = r["downloadUrl"] as? [[String: Any]],
-              let best = links.last, let link = best["link"] as? String else { return nil }
+              let link = (links.first { ($0["quality"] as? String) == "160kbps" } ?? links.last)?["link"] as? String
+        else { return nil }
         let dur = Double(r["duration"] as? String ?? "") ?? 0
+        // رفض اختلاف المدة بأكثر من ١٠ ثوانٍ أو مدة مجهولة
+        guard dur > 0, abs(dur - track.duration) <= 10 else { return nil }
         var score = abs(dur - track.duration)
         if !name.lowercased().contains(track.trackName.lowercased().prefix(12)) { score += 60 }
         return (score, link)
     }.sorted { $0.0 < $1.0 }
-    guard let first = scored.first, first.0 <= 75 else { return nil }
+    guard let first = scored.first, first.0 <= 70 else { return nil }
     return URL(string: first.1)
 }
