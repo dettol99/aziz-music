@@ -68,7 +68,7 @@ func isAlternateVersion(_ text: String, track: Track) -> Bool {
 
 private func searchOnce(_ query: String, track: Track) async -> [YTMatch] {
     guard let url = URL(string: "https://www.youtube.com/youtubei/v1/search?prettyPrint=false") else { return [] }
-    var req = URLRequest(url: url, timeoutInterval: 3.5)
+    var req = URLRequest(url: url, timeoutInterval: 5)
     req.httpMethod = "POST"
     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
     let body: [String: Any] = [
@@ -139,7 +139,7 @@ enum VisitorData {
         }
         guard let url = URL(string: "https://www.youtube.com/sw.js_data"),
               let (data, _) = try? await URLSession.shared.data(
-                  for: URLRequest(url: url, timeoutInterval: 3.5)),
+                  for: URLRequest(url: url, timeoutInterval: 5)),
               let text = String(data: data, encoding: .utf8) else { return nil }
         let jsonText = text.hasPrefix(")]}'") ? String(text.drop(while: { $0 != "\n" }).dropFirst()) : text
         guard let jsonData = jsonText.data(using: .utf8),
@@ -192,7 +192,7 @@ func fetchYouTubeStream(videoId: String, expectedDuration: Double) async -> YouT
 private func playerRequest(videoId: String, visitorData vd: String,
                            expectedDuration: Double) async -> PlayerReply {
     guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else { return .failed }
-    var req = URLRequest(url: url, timeoutInterval: 3.5)
+    var req = URLRequest(url: url, timeoutInterval: 5)
     req.httpMethod = "POST"
     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
     req.setValue("101", forHTTPHeaderField: "X-YouTube-Client-Name")
@@ -246,7 +246,7 @@ func fetchSaavnURL(_ track: Track) async -> URL? {
     var comps = URLComponents(string: "https://jiosaavn-api-privatecvc2.vercel.app/search/songs")!
     comps.queryItems = [.init(name: "query", value: "\(track.artistName) \(track.trackName)")]
     guard let url = comps.url,
-          let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 3.5)),
+          let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 5)),
           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let d = root["data"] as? [String: Any],
           let results = d["results"] as? [[String: Any]] else { return nil }
