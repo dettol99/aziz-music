@@ -39,15 +39,33 @@ final class Player: ObservableObject {
     @Published var volume: Float = 0.8
     private var av = AVPlayer()
     private var timer: Timer?
+    @Published var isFull = false
+    @Published var loadingFull = false
+    private var playToken = 0
 
-    init() { load(); setupAudio() }
+    init() {
+        load(); setupAudio()
+        YTEngine.shared.onTime = { [weak self] t, d in
+            guard let self, self.isFull else { return }
+            self.time = t; self.duration = d
+        }
+        YTEngine.shared.onEnded = { [weak self] in
+            guard let self, self.isFull else { return }
+            self.next(auto: true)
+        }
+        YTEngine.shared.onError = { [weak self] in
+            guard let self, self.isFull, let c = self.current else { return }
+            self.isFull = false; self.loadingFull = false
+            self.playPreview(c)
+        }
+    }
 
     func setupAudio() {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
         try? AVAudioSession.sharedInstance().setActive(true)
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, !self.isFull else { return }
                 self.time = self.av.currentTime().seconds.isFinite ? self.av.currentTime().seconds : 0
                 if let d = self.av.currentItem?.duration.seconds, d.isFinite, d > 0 { self.duration = d }
                 if self.duration > 0, self.time >= self.duration - 0.15, self.isPlaying { self.next(auto: true) }
@@ -58,27 +76,60 @@ final class Player: ObservableObject {
     func play(_ track: Track, in list: [Track] = []) {
         current = track
         if !list.isEmpty { queue = list }
+        playToken += 1
+        let token = playToken
+        isFull = false; loadingFull = true; time = 0
+        duration = track.duration > 0 ? track.duration : 30
+        Task { await fetchLyrics(track) }
+        updateNowPlaying()
+        let previewOnly = UserDefaults.standard.string(forKey: "quality") == "معاينة فقط"
+        if previewOnly {
+            loadingFull = false
+            playPreview(track)
+            return
+        }
+        Task {
+            let match = await searchYouTube(track)
+            guard token == self.playToken, self.current == track else { return }
+            self.loadingFull = false
+            if let match {
+                self.av.pause()
+                self.isFull = true
+                self.duration = match.duration
+                YTEngine.shared.load(videoId: match.videoId)
+                YTEngine.shared.setVolume(self.volume)
+                self.isPlaying = true
+            } else {
+                self.playPreview(track)
+            }
+        }
+    }
+
+    func playPreview(_ track: Track) {
         guard let s = track.previewUrl, let url = URL(string: s) else { return }
         av.replaceCurrentItem(with: AVPlayerItem(url: url))
         av.volume = volume
         av.play(); isPlaying = true; time = 0
-        Task { await fetchLyrics(track) }
-        updateNowPlaying()
     }
 
     func toggle() {
-        if isPlaying { av.pause() } else { av.play() }
+        if isFull {
+            if isPlaying { YTEngine.shared.pause() } else { YTEngine.shared.play() }
+        } else {
+            if isPlaying { av.pause() } else { av.play() }
+        }
         isPlaying.toggle()
     }
 
     func seek(_ t: Double) {
-        av.seek(to: CMTime(seconds: t, preferredTimescale: 600))
+        if isFull { YTEngine.shared.seek(t) }
+        else { av.seek(to: CMTime(seconds: t, preferredTimescale: 600)) }
         time = t
     }
 
     func next(auto: Bool = false) {
         guard let c = current, let i = queue.firstIndex(of: c) else { return }
-        if auto && repeatMode == 2 { seek(0); av.play(); return }
+        if auto && repeatMode == 2 { seek(0); if isFull { YTEngine.shared.play() } else { av.play() }; isPlaying = true; return }
         var n = i + 1
         if shuffle { n = Int.random(in: 0..<max(queue.count, 1)) }
         if n >= queue.count { if repeatMode == 1 { n = 0 } else { isPlaying = false; return } }
