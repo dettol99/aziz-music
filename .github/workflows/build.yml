@@ -69,7 +69,13 @@ jobs:
           xcrun simctl launch "$UDID" com.aziz.music -demoPlayer
           sleep 10
           xcrun simctl io "$UDID" screenshot screenshots/player-early.png
-          sleep 25
+          sleep 14
+          xcrun simctl io "$UDID" screenshot screenshots/player-seq1.png
+          sleep 1
+          xcrun simctl io "$UDID" screenshot screenshots/player-seq2.png
+          sleep 1
+          xcrun simctl io "$UDID" screenshot screenshots/player-seq3.png
+          sleep 9
           xcrun simctl io "$UDID" screenshot screenshots/player.png
           ls -lh screenshots
       - uses: actions/upload-artifact@v4
