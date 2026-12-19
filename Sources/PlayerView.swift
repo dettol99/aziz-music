@@ -86,8 +86,12 @@ CachedImage(url: player.current?.artwork)
                 Button { player.previous() } label: {
                     Image(systemName: "backward.fill").font(.system(size: 34))
                 }
-                Button { player.toggle() } label: {
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 44))
+                if player.loadingFull {
+                    ProgressView().tint(.white).scaleEffect(1.6).frame(width: 44, height: 44)
+                } else {
+                    Button { player.toggle() } label: {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 44))
+                    }
                 }
                 Button { player.next() } label: {
                     Image(systemName: "forward.fill").font(.system(size: 34))
