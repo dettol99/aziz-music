@@ -217,6 +217,12 @@ final class Player: ObservableObject {
         let chain = await resolveChain(track)
         guard token == playToken, current == track, !Task.isCancelled else { return }
         guard let first = chain.first else {
+            // فشل عابر (شبكة/مهلة) لا يعني معاينة فورًا: إعادة حلّ مرة واحدة
+            if !reResolveUsed {
+                reResolveUsed = true
+                loadTask = Task { await self.resolveAndPlay(track, token: token) }
+                return
+            }
             isFull = false; loadingFull = false
             fullError = "ما لقينا نسخة كاملة مطابقة، معاينة ٣٠ ثانية"
             playPreview(track)
