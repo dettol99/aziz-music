@@ -31,7 +31,7 @@ struct GlassBackground: View {
     }
 }
 
-enum Section: String, CaseIterable, Identifiable {
+enum AppSection: String, CaseIterable, Identifiable {
     case home = "الرئيسية", search = "بحث", new = "جديد", radio = "راديو"
     case library = "مكتبتي", playlists = "قوائم التشغيل", artists = "الفنانون", settings = "الإعدادات"
     var id: String { rawValue }
@@ -51,7 +51,7 @@ enum Section: String, CaseIterable, Identifiable {
 
 struct ContentView: View {
     @EnvironmentObject var player: Player
-    @State var section: Section? = .home
+    @State var section: AppSection? = .home
     @State var showPlayer = false
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -86,18 +86,18 @@ struct ContentView: View {
 
     var sidebar: some View {
         List(selection: $section) {
-            SwiftUI.Section {
-                ForEach([Section.search, .home, .new, .radio]) { s in
+            Section {
+                ForEach([AppSection.search, .home, .new, .radio]) { s in
                     Label(s.rawValue, systemImage: s.icon).tag(s)
                 }
             }
-            SwiftUI.Section("المكتبة") {
-                ForEach([Section.library, .playlists, .artists]) { s in
+            Section("المكتبة") {
+                ForEach([AppSection.library, .playlists, .artists]) { s in
                     Label(s.rawValue, systemImage: s.icon).tag(s)
                 }
             }
-            SwiftUI.Section {
-                Label(Section.settings.rawValue, systemImage: Section.settings.icon).tag(Section.settings)
+            Section {
+                Label(AppSection.settings.rawValue, systemImage: AppSection.settings.icon).tag(AppSection.settings)
             }
         }
         .listStyle(.sidebar)
