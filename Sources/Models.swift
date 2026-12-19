@@ -65,9 +65,8 @@ final class Player: ObservableObject {
         }
         YTEngine.shared.onError = { [weak self] in
             guard let self, self.isFull, let c = self.current else { return }
-            self.isFull = false; self.loadingFull = false
-            self.fullError = "تعذّرت الكاملة، معاينة ٣٠ ثانية"
-            self.playPreview(c)
+            self.candidateIndex += 1
+            self.tryCandidate(token: self.playToken, track: c)
         }
         YTEngine.shared.onPlaying = { [weak self] in
             guard let self, self.isFull else { return }
@@ -103,29 +102,42 @@ final class Player: ObservableObject {
             return
         }
         Task {
-            let match = await searchYouTube(track)
+            let candidates = await searchYouTube(track)
             guard token == self.playToken, self.current == track else { return }
-            self.loadingFull = false
-            if let match {
-                self.av.pause()
-                self.isFull = true
-                self.duration = match.duration
-                self.loadingFull = true
-                YTEngine.shared.load(videoId: match.videoId)
-                YTEngine.shared.setVolume(self.volume)
-                self.isPlaying = true
-                // إن لم يبدأ المشغّل فعليًا خلال 15 ثانية ارجع للمعاينة مع سبب ظاهر
-                Task {
-                    try? await Task.sleep(nanoseconds: 25_000_000_000)
-                    guard token == self.playToken, self.isFull, self.loadingFull else { return }
-                    self.isFull = false; self.loadingFull = false
-                    self.fullError = "لم تبدأ الكاملة، معاينة ٣٠ ثانية"
-                    self.playPreview(track)
-                }
-            } else {
+            if candidates.isEmpty {
+                self.loadingFull = false
                 self.fullError = "ما لقينا نسخة كاملة مطابقة، معاينة ٣٠ ثانية"
                 self.playPreview(track)
+                return
             }
+            self.candidates = candidates
+            self.candidateIndex = 0
+            self.tryCandidate(token: token, track: track)
+        }
+    }
+
+    private var candidates: [YTMatch] = []
+    private var candidateIndex = 0
+
+    private func tryCandidate(token: Int, track: Track) {
+        guard candidateIndex < candidates.count else {
+            isFull = false; loadingFull = false
+            fullError = "كل النسخ الكاملة مقفلة التضمين، معاينة ٣٠ ثانية"
+            playPreview(track)
+            return
+        }
+        let match = candidates[candidateIndex]
+        av.pause()
+        isFull = true; loadingFull = true; time = 0
+        duration = match.duration
+        YTEngine.shared.load(videoId: match.videoId)
+        YTEngine.shared.setVolume(volume)
+        isPlaying = true
+        Task {
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard token == self.playToken, self.isFull, self.loadingFull else { return }
+            self.candidateIndex += 1
+            self.tryCandidate(token: token, track: track)
         }
     }
 
