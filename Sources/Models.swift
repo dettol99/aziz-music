@@ -51,6 +51,10 @@ final class Player: ObservableObject {
     @Published var loadingFull = false
     @Published var fullError: String?
     private var playToken = 0
+    private var loadTask: Task<Void, Never>?
+    private var lyricsTask: Task<Void, Never>?
+    private var alternate: (URL, Double)?
+    private var resolvedCache: [Int: (URL, Double, Date)] = [:]
     private var advancing = false
     private var endObserver: NSObjectProtocol?
 
@@ -66,6 +70,7 @@ final class Player: ObservableObject {
                 guard let self else { return }
                 self.time = self.av.currentTime().seconds.isFinite ? self.av.currentTime().seconds : 0
                 if let d = self.av.currentItem?.duration.seconds, d.isFinite, d > 0 { self.duration = d }
+                if self.loadingFull, self.time > 0.3 { self.loadingFull = false }
             }
         }
     }
@@ -75,77 +80,115 @@ final class Player: ObservableObject {
         if !list.isEmpty { queue = list }
         playToken += 1
         let token = playToken
-        isFull = false; loadingFull = true; time = 0; fullError = nil; advancing = false; av.pause()
+        loadTask?.cancel(); lyricsTask?.cancel()
+        isFull = false; loadingFull = true; time = 0; fullError = nil; advancing = false
+        alternate = nil
+        av.pause(); av.replaceCurrentItem(with: nil)
         duration = track.duration > 0 ? track.duration : 30
-        Task { await fetchLyrics(track) }
+        lyricsTask = Task { await fetchLyrics(track) }
         updateNowPlaying()
-        let previewOnly = UserDefaults.standard.string(forKey: "quality") == "معاينة فقط"
-        if previewOnly {
+        if UserDefaults.standard.string(forKey: "quality") == "معاينة فقط" {
             loadingFull = false
             playPreview(track)
             return
         }
-        Task {
-            let candidates = await searchYouTube(track)
-            guard token == self.playToken, self.current == track else { return }
-            if candidates.isEmpty {
-                await self.trySaavn(token: token, track: track)
-                return
-            }
-            self.candidates = candidates
-            self.candidateIndex = 0
-            self.tryCandidate(token: token, track: track)
-        }
-    }
-
-    private var candidates: [YTMatch] = []
-    private var candidateIndex = 0
-
-    private func tryCandidate(token: Int, track: Track) {
-        guard candidateIndex < candidates.count else {
-            Task { await self.trySaavn(token: token, track: track) }
+        if let hit = resolvedCache[track.trackId], Date().timeIntervalSince(hit.2) < 7200 {
+            playStream(hit.0, track: track, duration: hit.1, token: token)
             return
         }
-        let match = candidates[candidateIndex]
-        loadingFull = true
-        Task {
-            let audio = await fetchAudioURL(videoId: match.videoId)
-            guard token == self.playToken, self.current == track else { return }
-            guard let audio else {
-                self.candidateIndex += 1
-                self.tryCandidate(token: token, track: track)
-                return
-            }
-            self.playStream(audio, track: track, duration: match.duration)
-        }
+        loadTask = Task { await self.resolveAndPlay(track, token: token) }
     }
 
-    private func trySaavn(token: Int, track: Track) async {
-        let audio = await fetchSaavnURL(track)
-        guard token == playToken, current == track else { return }
-        if let audio {
-            playStream(audio, track: track, duration: track.duration)
-        } else {
+    // مصدران بالتوازي (Saavn سريع CDN + يوتيوب) بمهلة قصوى ٨ ثوانٍ؛
+    // أول رابط يفوز والثاني يبقى بديلًا إن علّق البث، والمعاينة آخر حل بدل الوقوف عند 0:00
+    private func resolveAndPlay(_ track: Track, token: Int) async {
+        struct Resolved { let url: URL?; let dur: Double; let timeout: Bool; var tick = false }
+        let results: [Resolved] = await withTaskGroup(of: Resolved.self) { group in
+            group.addTask {
+                if let u = await fetchSaavnURL(track) { return Resolved(url: u, dur: track.duration, timeout: false) }
+                return Resolved(url: nil, dur: 0, timeout: false)
+            }
+            group.addTask {
+                let cands = await searchYouTube(track)
+                let top = Array(cands.prefix(3))
+                let found: (URL, Double)? = await withTaskGroup(of: (URL, Double)?.self) { inner in
+                    for c in top {
+                        inner.addTask {
+                            if let u = await fetchAudioURL(videoId: c.videoId) { return (u, c.duration) }
+                            return nil
+                        }
+                    }
+                    for await r in inner { if let r { inner.cancelAll(); return r } }
+                    return nil
+                }
+                if let found { return Resolved(url: found.0, dur: found.1, timeout: false) }
+                return Resolved(url: nil, dur: 0, timeout: false)
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                return Resolved(url: nil, dur: 0, timeout: true)
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                return Resolved(url: nil, dur: 0, timeout: false, tick: true)
+            }
+            var got: [Resolved] = []
+            for await r in group {
+                if r.timeout { group.cancelAll(); break }
+                if r.tick {
+                    // بعد ٣ ثوانٍ: إن عندنا رابط نبدأ فورًا ولا ننتظر الثاني
+                    if got.contains(where: { $0.url != nil }) { group.cancelAll(); break }
+                    continue
+                }
+                got.append(r)
+                if got.count >= 2 { group.cancelAll(); break }
+            }
+            return got
+        }
+        guard token == playToken, current == track, !Task.isCancelled else { return }
+        let wins = results.compactMap { r in r.url.map { ($0, r.dur) } }
+        guard let first = wins.first else {
             isFull = false; loadingFull = false
             fullError = "ما لقينا نسخة كاملة، معاينة ٣٠ ثانية"
             playPreview(track)
+            return
         }
+        if wins.count > 1 { alternate = wins[1] }
+        resolvedCache[track.trackId] = (first.0, first.1, Date())
+        playStream(first.0, track: track, duration: first.1, token: token)
     }
 
-    private func playStream(_ url: URL, track: Track, duration: Double) {
+    private func playStream(_ url: URL, track: Track, duration: Double, token: Int) {
         let item = AVPlayerItem(url: url)
+        item.preferredForwardBufferDuration = 4
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.next(auto: true) }
         }
+        av.automaticallyWaitsToMinimizeStalling = false
         av.replaceCurrentItem(with: item)
         av.volume = volume
-        isFull = true; loadingFull = false; fullError = nil
+        isFull = true; loadingFull = true; fullError = nil
         self.duration = duration > 0 ? duration : track.duration
         time = 0
         av.play(); isPlaying = true
         updateNowPlaying()
+        // حارس علوق: إن لم يتحرك الوقت خلال ٦ ثوانٍ جرّب البديل ثم المعاينة
+        Task {
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            guard token == self.playToken, self.current == track else { return }
+            if self.time < 0.5 {
+                if let alt = self.alternate {
+                    self.alternate = nil
+                    self.playStream(alt.0, track: track, duration: alt.1, token: token)
+                } else {
+                    self.isFull = false; self.loadingFull = false
+                    self.fullError = "علّق البث الكامل، معاينة ٣٠ ثانية"
+                    self.playPreview(track)
+                }
+            }
+        }
     }
 
     func playPreview(_ track: Track) {
@@ -288,7 +331,7 @@ func searchTracks(_ term: String) async -> [Track] {
     var comps = URLComponents(string: "https://itunes.apple.com/search")!
     comps.queryItems = [.init(name: "term", value: term), .init(name: "media", value: "music"),
                         .init(name: "entity", value: "song"), .init(name: "limit", value: "50"), .init(name: "country", value: "SA")]
-    guard let url = comps.url, let (data, _) = try? await URLSession.shared.data(from: url),
+    guard let url = comps.url, let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 8)),
           let r = try? JSONDecoder().decode(SearchResponse.self, from: data) else { return [] }
     var seen = Set<Int>(); var artists = [String: Int](); var out: [Track] = []
     for t in r.results where t.previewUrl != nil && !seen.contains(t.trackId) {
