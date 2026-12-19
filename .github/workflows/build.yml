@@ -48,3 +48,38 @@ jobs:
           tag_name: build-${{ github.run_number }}
           name: AzizMusic build ${{ github.run_number }}
           files: AzizMusic.ipa
+      - name: Simulator screenshots
+        run: |
+          xcodebuild -project AzizMusic.xcodeproj -scheme AzizMusic \
+            -configuration Debug -sdk iphonesimulator \
+            -derivedDataPath simbuild CODE_SIGNING_ALLOWED=NO build
+          APP=$(find simbuild/Build/Products -name 'AzizMusic.app' | head -1)
+          echo "APP=$APP"
+          xcrun simctl list devices available | grep -i ipad | head -5
+          UDID=$(xcrun simctl list devices available | grep -i 'iPad' | head -1 | grep -oE '[0-9A-F-]{36}')
+          echo "UDID=$UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$APP"
+          mkdir -p screenshots
+          xcrun simctl launch "$UDID" com.aziz.music
+          sleep 12
+          xcrun simctl io "$UDID" screenshot screenshots/home.png
+          xcrun simctl terminate "$UDID" com.aziz.music || true
+          xcrun simctl launch "$UDID" com.aziz.music -demoPlayer
+          sleep 14
+          xcrun simctl io "$UDID" screenshot screenshots/player.png
+          ls -lh screenshots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: screenshots
+      - name: Push screenshots branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd screenshots
+          git init -q -b shots
+          git config user.email ci@github.com; git config user.name ci
+          git add .; git commit -qm "screenshots run ${{ github.run_number }}"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" shots:screenshots
