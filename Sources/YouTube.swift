@@ -68,3 +68,38 @@ private func collectVideos(_ node: Any, into found: inout [YTMatch]) {
     }
 }
 
+
+// استخراج رابط صوت مباشر عبر Innertube بعميل iOS: رابط m4a كامل يُشغَّل بـAVPlayer بلا مشغّل مرئي.
+func fetchAudioURL(videoId: String) async -> URL? {
+    let clients: [(String, String, String, [String: Any])] = [
+        ("IOS", "20.10.4", "5", ["deviceMake": "Apple", "deviceModel": "iPhone16,2",
+                                  "osName": "iOS", "osVersion": "18.3.2.22D82"]),
+        ("ANDROID_VR", "1.65.10", "28", ["deviceMake": "Oculus", "deviceModel": "Quest 3",
+                                          "osName": "Android", "osVersion": "12L", "androidSdkVersion": 32])
+    ]
+    for (name, version, cid, extra) in clients {
+        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else { continue }
+        var client: [String: Any] = ["clientName": name, "clientVersion": version, "hl": "en", "gl": "US"]
+        for (k, v) in extra { client[k] = v }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(cid, forHTTPHeaderField: "X-YouTube-Client-Name")
+        req.setValue(version, forHTTPHeaderField: "X-YouTube-Client-Version")
+        req.setValue("com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+                     forHTTPHeaderField: "User-Agent")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "context": ["client": client], "videoId": videoId])
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let sd = root["streamingData"] as? [String: Any],
+              let formats = sd["adaptiveFormats"] as? [[String: Any]] else { continue }
+        let audio = formats.filter {
+            ($0["mimeType"] as? String)?.hasPrefix("audio/mp4") == true && $0["url"] is String
+        }.sorted { ($0["bitrate"] as? Int ?? 0) > ($1["bitrate"] as? Int ?? 0) }
+        if let best = audio.first, let s = best["url"] as? String, let u = URL(string: s) {
+            return u
+        }
+    }
+    return nil
+}
