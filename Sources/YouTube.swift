@@ -38,7 +38,9 @@ private func searchOnce(_ query: String, track: Track) async -> YTMatch? {
     let scored = found.map { m -> (YTMatch, Double) in
         var score = abs(m.duration - target)
         let t = m.title.lowercased()
-        if t.contains("official") { score -= 5 }
+        if t.contains("official audio") { score -= 15 }
+        if t.contains("- topic") { score -= 15 }
+        if t.contains("official video") || t.contains("official music video") { score += 15 }
         if t.contains("lyrics") || t.contains("live") || t.contains("cover") || t.contains("remix") { score += 20 }
         return (m, score)
     }.sorted { $0.1 < $1.1 }
@@ -99,7 +101,7 @@ final class YTEngine: NSObject, ObservableObject, WKScriptMessageHandler {
 
     func load(videoId: String) {
         currentId = videoId
-        guard let url = URL(string: "https://www.youtube-nocookie.com/embed/\(videoId)?autoplay=1&playsinline=1&controls=0&rel=0&modestbranding=1") else { return }
+        guard let url = URL(string: "https://www.youtube-nocookie.com/embed/\(videoId)?autoplay=1&playsinline=1&controls=1&rel=0&modestbranding=1") else { return }
         var req = URLRequest(url: url)
         req.setValue("https://www.youtube.com/", forHTTPHeaderField: "Referer")
         webView.load(req)
