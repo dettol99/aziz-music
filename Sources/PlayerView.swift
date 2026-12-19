@@ -514,7 +514,7 @@ struct ArtworkBackdrop: View {
                     layer(current, t: t, seed: 1).opacity(fade)
                 }
             }
-            .frame(width: size.width, height: size.height)
+            .frame(width: size.width + 80, height: size.height + 200)
             .clipped()
         }
         .task(id: url) { await load() }
@@ -534,15 +534,15 @@ struct ArtworkBackdrop: View {
                 .scaleEffect(breathe)
                 .offset(x: dx, y: dy)
                 .blur(radius: 55)
-                .saturation(1.45)
+                .saturation(1.22)
             Image(uiImage: img).resizable().scaledToFill()
                 .frame(width: size.width, height: size.height)
                 .scaleEffect(breathe * 1.18)
                 .rotationEffect(.degrees(180))
                 .offset(x: dx2, y: dy2)
                 .blur(radius: 70)
-                .saturation(1.5)
-                .opacity(0.55)
+                .saturation(1.28)
+                .opacity(0.34)
         }
         .frame(width: size.width, height: size.height)
         .clipped()
