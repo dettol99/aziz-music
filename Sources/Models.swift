@@ -134,7 +134,7 @@ final class Player: ObservableObject {
         YTEngine.shared.setVolume(volume)
         isPlaying = true
         Task {
-            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
             guard token == self.playToken, self.isFull, self.loadingFull else { return }
             self.candidateIndex += 1
             self.tryCandidate(token: token, track: track)
