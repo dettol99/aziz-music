@@ -9,7 +9,7 @@ struct PlayerView: View {
     @State var dominant = Color(red: 0.25, green: 0.12, blue: 0.2)
 
     // تقديم الكلمات ٠٫٤ ثانية لتعويض زمن عرض البث حتى تركب مع الصوت
-    var lyricTime: Double { clock.time + 0.4 }
+    var lyricTime: Double { clock.time + 0.5 }
     var activeIndex: Int {
         var idx = 0
         for (i, l) in player.lyrics.enumerated() where l.time <= lyricTime { idx = i }
@@ -158,28 +158,70 @@ CachedImage(url: player.current?.artwork)
         }
     }
 
+    // تعبئة حرفًا حرفًا مثل Octave: الحرف الجاري أكبر ثم يصغر،
+    // وسرعة التعبئة متناسبة مع مدة السطر (السطر الطويل يمشي ببطء)
     func lyricText(_ line: LyricLine, index: Int) -> some View {
         let active = index == activeIndex
         let distance = abs(index - activeIndex)
-        let nextTime = index + 1 < player.lyrics.count ? player.lyrics[index + 1].time : line.time + 4
-        let progress = active ? min(max((lyricTime - line.time) / max(nextTime - line.time, 0.1), 0), 1) : 0
-        let words = line.text.split(separator: " ").map(String.init)
-        let lit = Int(progress * Double(words.count))
+        let chars = Array(line.text)
+        // موضع التعبئة بالحروف (كسري) عند اللحظة الحالية
+        var fill: Double = active ? 0 : (index < activeIndex ? Double(chars.count) : 0)
+        if active {
+            if line.words.count > 1 {
+                // توقيت كلمات حقيقي: امشِ داخل الكلمة الجارية بحروفها
+                var pos = 0.0
+                for (wi, w) in line.words.enumerated() {
+                    let wEnd = wi + 1 < line.words.count ? line.words[wi + 1].time : w.time + 1.5
+                    let wChars = Double(w.text.count)
+                    if lyricTime >= wEnd { pos += wChars }
+                    else if lyricTime > w.time {
+                        pos += wChars * (lyricTime - w.time) / max(wEnd - w.time, 0.05)
+                        break
+                    } else { break }
+                }
+                fill = min(pos, Double(chars.count))
+            } else {
+                // بلا توقيت كلمات: أوزان حروف (مسافة أخف، علامة ترقيم وقفة)
+                // موزعة على مدة السطر كاملة حتى تنتهي قبل السطر التالي بقليل
+                let nextTime = index + 1 < player.lyrics.count ? player.lyrics[index + 1].time : line.time + 4
+                let span = max((nextTime - line.time) * 0.92, 0.3)
+                let weights = chars.map { c -> Double in
+                    if c == " " { return 0.55 }
+                    if ",.!?؟،".contains(c) { return 2.2 }
+                    return 1.0
+                }
+                let total = weights.reduce(0, +)
+                var target = min(max((lyricTime - line.time) / span, 0), 1) * total
+                var pos = 0.0
+                for w in weights {
+                    if target >= w { target -= w; pos += 1 }
+                    else { pos += target / w; break }
+                }
+                fill = pos
+            }
+        }
         var attr = AttributedString()
-        for (wi, w) in words.enumerated() {
-            var run = AttributedString(w + (wi < words.count - 1 ? " " : ""))
-            run.foregroundColor = active
-                ? (wi < lit ? .white : .white.opacity(0.45))
-                : .white.opacity(distance == 1 ? 0.55 : 0.32)
+        for (ci, c) in chars.enumerated() {
+            var run = AttributedString(String(c))
+            let frac = min(max(fill - Double(ci), 0), 1) // نسبة تعبئة هذا الحرف
+            if active {
+                run.foregroundColor = .white.opacity(0.38 + 0.62 * frac)
+                // الحرف الجاري (قيد التعبئة) يكبر ثم يصغر بعد اكتماله
+                let bump = (frac > 0 && frac < 1) ? sin(frac * .pi) : 0
+                run.font = .system(size: lyricsSize * (1 + 0.22 * bump), weight: .bold)
+                run.baselineOffset = -lyricsSize * 0.11 * bump
+            } else {
+                run.foregroundColor = .white.opacity(distance == 1 ? 0.55 : 0.32)
+                run.font = .system(size: lyricsSize, weight: .bold)
+            }
             attr += run
         }
         return Text(attr)
-            .font(.system(size: lyricsSize, weight: .bold))
             .lineSpacing(10)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .blur(radius: active ? 0 : min(Double(distance) * 1.1, 3.5))
-            .animation(.easeInOut(duration: 0.15), value: activeIndex)
+            .animation(.easeInOut(duration: 0.25), value: activeIndex)
     }
 
     var queuePane: some View {
