@@ -59,9 +59,14 @@ final class Player: ObservableObject {
     private var handledAttempt = 0
     private var advancing = false
     private var endObserver: NSObjectProtocol?
+    @Published var lastStartMs: Int?
+    private var playStartedAt: Date?
+    private var resolveCache: [Int: (chain: [(URL, Double)], date: Date)] = [:]
+    private var prefetching = Set<Int>()
 
     init() {
         load(); setupAudio()
+        Task { _ = await VisitorData.get() } // تسخين مسبق حتى لا ينتظر أول تشغيل
     }
 
     func setupAudio() {
@@ -70,9 +75,21 @@ final class Player: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                self.time = self.av.currentTime().seconds.isFinite ? self.av.currentTime().seconds : 0
+                let t = self.av.currentTime().seconds
+                self.time = t.isFinite ? max(t, 0) : 0
+                // المدة المعروضة هي مدة البث الفعلية متى عرفها المشغّل
                 if let d = self.av.currentItem?.duration.seconds, d.isFinite, d > 0 { self.duration = d }
-                if self.loadingFull, self.time > 0.3 { self.loadingFull = false }
+                if self.time > self.duration { self.time = self.duration }
+                if self.loadingFull, self.time > 0.3 {
+                    self.loadingFull = false
+                    if let start = self.playStartedAt {
+                        self.lastStartMs = Int(Date().timeIntervalSince(start) * 1000)
+                    }
+                }
+                // نهاية فعلية حتى لو تأخر إشعار الانتهاء: أوقف العد وانتقل
+                if self.isPlaying, self.duration > 10, self.time >= self.duration - 0.25 {
+                    self.next(auto: true)
+                }
             }
         }
     }
@@ -84,6 +101,7 @@ final class Player: ObservableObject {
         let token = playToken
         loadTask?.cancel(); lyricsTask?.cancel()
         isFull = false; loadingFull = true; time = 0; fullError = nil; advancing = false
+        playStartedAt = Date(); lastStartMs = nil
         streamChain = []; reResolveUsed = false
         av.pause(); av.replaceCurrentItem(with: nil)
         duration = track.duration > 0 ? track.duration : 30
@@ -98,88 +116,86 @@ final class Player: ObservableObject {
         loadTask = Task { await self.resolveAndPlay(track, token: token) }
     }
 
-    // يوتيوب (VISIONOS+HLS) وSaavn بالتوازي بمهلة قصوى ٨ ثوانٍ؛
-    // التفضيل: HLS ثم رابط الصوت المباشر ثم Saavn ثم المعاينة أخيرًا بشارة واضحة.
-    private func resolveAndPlay(_ track: Track, token: Int) async {
-        struct Resolved { let chain: [(URL, Double)]; let isYouTube: Bool; let timeout: Bool; var tick = false }
-        let results: [Resolved] = await withTaskGroup(of: Resolved.self) { group in
+    // سباق مصادر: أول مصدر جاهز يبدأ فورًا (لا انتظار للثاني ولا فحص إضافي)،
+    // والباقي يبقى بدائل عند الفشل. الحلّ المسبق يجعل أغاني الرئيسية فورية.
+    private func resolveChain(_ track: Track) async -> [(URL, Double)] {
+        if let hit = resolveCache[track.trackId],
+           Date().timeIntervalSince(hit.date) < 25 * 60, !hit.chain.isEmpty {
+            return hit.chain
+        }
+        let chain: [(URL, Double)] = await withTaskGroup(of: [(URL, Double)].self) { group in
             group.addTask {
-                if let u = await fetchSaavnURL(track) {
-                    return Resolved(chain: [(u, track.duration)], isYouTube: false, timeout: false)
-                }
-                return Resolved(chain: [], isYouTube: false, timeout: false)
+                if let u = await fetchSaavnURL(track) { return [(u, track.duration)] }
+                return []
             }
             group.addTask {
                 let cands = await searchYouTube(track)
                 let top = Array(cands.prefix(3))
-                let found: [(Int, YouTubeStream, Double)] = await withTaskGroup(
-                    of: (Int, YouTubeStream, Double)?.self) { inner in
-                    for (i, c) in top.enumerated() {
+                return await withTaskGroup(of: [(URL, Double)].self) { inner in
+                    for c in top {
                         inner.addTask {
-                            if let st = await fetchYouTubeStream(videoId: c.videoId) {
-                                return (i, st, c.duration)
-                            }
-                            return nil
+                            guard let st = await fetchYouTubeStream(videoId: c.videoId) else { return [] }
+                            var ch: [(URL, Double)] = []
+                            if let hls = st.hls { ch.append((hls, c.duration)) }
+                            if let audio = st.audio { ch.append((audio, c.duration)) }
+                            return ch
                         }
                     }
-                    var out: [(Int, YouTubeStream, Double)] = []
-                    for await r in inner { if let r { out.append(r) } }
-                    return out.sorted { $0.0 < $1.0 }
+                    for await r in inner where !r.isEmpty {
+                        inner.cancelAll()
+                        return r
+                    }
+                    return []
                 }
-                if let best = found.first {
-                    var chain: [(URL, Double)] = []
-                    if let hls = best.1.hls { chain.append((hls, best.2)) }
-                    if let audio = best.1.audio { chain.append((audio, best.2)) }
-                    return Resolved(chain: chain, isYouTube: true, timeout: false)
-                }
-                return Resolved(chain: [], isYouTube: true, timeout: false)
             }
             group.addTask {
                 try? await Task.sleep(nanoseconds: 8_000_000_000)
-                return Resolved(chain: [], isYouTube: false, timeout: true)
+                return []
             }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
-                return Resolved(chain: [], isYouTube: false, timeout: false, tick: true)
+            for await r in group where !r.isEmpty {
+                group.cancelAll()
+                return r
             }
-            var got: [Resolved] = []
-            for await r in group {
-                if r.timeout { group.cancelAll(); break }
-                if r.tick {
-                    // بعد ٣ ثوانٍ: إن عندنا مصدر جاهز نبدأ فورًا ولا ننتظر الثاني
-                    if got.contains(where: { !$0.chain.isEmpty }) { group.cancelAll(); break }
-                    continue
-                }
-                got.append(r)
-                if got.count >= 2 { group.cancelAll(); break }
-            }
-            return got
+            return []
         }
+        if !chain.isEmpty { resolveCache[track.trackId] = (chain, Date()) }
+        return chain
+    }
+
+    // حلّ مسبق هادئ لأغاني ظاهرة حتى تبدأ فورًا عند الضغط
+    func prefetch(_ tracks: [Track]) {
+        for t in tracks.prefix(10) where resolveCache[t.trackId] == nil && !prefetching.contains(t.trackId) {
+            prefetching.insert(t.trackId)
+            Task(priority: .utility) {
+                _ = await self.resolveChain(t)
+                self.prefetching.remove(t.trackId)
+            }
+        }
+    }
+
+    private func resolveAndPlay(_ track: Track, token: Int) async {
+        let chain = await resolveChain(track)
         guard token == playToken, current == track, !Task.isCancelled else { return }
-        let yt = results.first { $0.isYouTube }?.chain ?? []
-        let saavn = results.first { !$0.isYouTube }?.chain ?? []
-        var chain = yt + saavn
-        // فحص أول رابط بطلب صغير قبل إعلان «كاملة»؛ الفاشل يُحذف ونجرّب التالي
-        while let first = chain.first {
-            if await probeStream(first.0) { break }
-            chain.removeFirst()
-            guard token == playToken, current == track else { return }
-        }
         guard let first = chain.first else {
             isFull = false; loadingFull = false
-            fullError = "ما لقينا نسخة كاملة، معاينة ٣٠ ثانية"
+            fullError = "ما لقينا نسخة كاملة مطابقة، معاينة ٣٠ ثانية"
             playPreview(track)
             return
         }
         streamChain = Array(chain.dropFirst())
         playStream(first.0, track: track, duration: first.1, token: token)
+        // جهّز الأغنية التالية في الخلفية
+        if let i = queue.firstIndex(of: track), i + 1 < queue.count {
+            prefetch([queue[i + 1]])
+        }
     }
 
     private func playStream(_ url: URL, track: Track, duration: Double, token: Int) {
         streamAttempt += 1
         let attempt = streamAttempt
         let item = AVPlayerItem(url: url)
-        item.preferredForwardBufferDuration = 4
+        item.preferredForwardBufferDuration = 2
+        item.preferredPeakBitRate = 300_000 // بداية سريعة بجودة صوتية منخفضة
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
@@ -199,7 +215,7 @@ final class Player: ObservableObject {
         updateNowPlaying()
         // حارس علوق: إن لم يتحرك الوقت خلال ٧ ثوانٍ جرّب البديل ثم إعادة الحل ثم المعاينة
         Task {
-            try? await Task.sleep(nanoseconds: 7_000_000_000)
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
             guard token == self.playToken, self.current == track, attempt == self.streamAttempt else { return }
             if self.time < 0.5 {
                 self.handleStreamFailure(track: track, token: token, attempt: attempt)
@@ -212,6 +228,7 @@ final class Player: ObservableObject {
         guard token == playToken, current == track, attempt == streamAttempt,
               handledAttempt != attempt else { return }
         handledAttempt = attempt
+        resolveCache[track.trackId] = nil
         if !streamChain.isEmpty {
             let next = streamChain.removeFirst()
             playStream(next.0, track: track, duration: next.1, token: token)
