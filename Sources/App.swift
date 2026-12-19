@@ -95,7 +95,7 @@ struct ContentView: View {
                     .padding(.leading, 286).padding(.trailing, 16).padding(.bottom, 14)
             }
         }
-        .sheet(isPresented: $showPlayer) { PlayerView(clock: player.clock).environmentObject(player) }
+        .fullScreenCover(isPresented: $showPlayer) { PlayerView(clock: player.clock).environmentObject(player) }
         .preferredColorScheme(.dark)
         .tint(.white)
         .environment(\.layoutDirection, .leftToRight)
@@ -312,7 +312,7 @@ struct HomeView: View {
         .scrollContentBackground(.hidden)
         .task {
             if hits.isEmpty { hits = await searchTracks("top hits 2026") }
-            if arabic.isEmpty { arabic = await searchTracks("أغاني عربية رائجة") }
+            if arabic.isEmpty { arabic = await searchTracks("Arabic pop hits") }
             if fresh.isEmpty { fresh = await searchTracks("new pop releases") }
         }
     }
