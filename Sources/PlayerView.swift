@@ -18,7 +18,8 @@ struct PlayerView: View {
         GeometryReader { geo in
             ZStack {
                 // خلفية متناسقة مع البوستر: لون مستخرج من الغلاف يملأ الشاشة
-                LinearGradient(colors: [dominant.opacity(0.95), dominant.opacity(0.72),
+                Color.black.ignoresSafeArea()
+                LinearGradient(colors: [dominant, dominant.opacity(0.85),
                                         Color.black.opacity(0.88)],
                                startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
