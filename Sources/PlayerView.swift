@@ -27,14 +27,20 @@ struct PlayerView: View {
                         rightPane
                     }.padding(32)
                 } else {
-                    VStack(spacing: 16) {
-                        controls(width: geo.size.width * 0.8)
+                    VStack(spacing: 8) {
+                        controls(width: min(geo.size.width * 0.58, 430))
                         rightPane
                     }.padding()
                 }
             }
         }
         .foregroundStyle(.white)
+        .overlay(alignment: .topLeading) {
+            Button { dismiss() } label: {
+                Image(systemName: "chevron.down").font(.headline)
+                    .padding(10).background(.ultraThinMaterial, in: Circle())
+            }.padding(18)
+        }
     }
 
     func controls(width: CGFloat) -> some View {
