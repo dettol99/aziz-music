@@ -80,10 +80,14 @@ jobs:
           xcrun simctl launch "$UDID" com.aziz.music -demoLight
           sleep 16
           xcrun simctl io "$UDID" screenshot screenshots/player-light.png
+          sleep 7
+          xcrun simctl io "$UDID" screenshot screenshots/player-light-t7.png
           xcrun simctl terminate "$UDID" com.aziz.music || true
           xcrun simctl launch "$UDID" com.aziz.music -demoDark
           sleep 16
           xcrun simctl io "$UDID" screenshot screenshots/player-dark.png
+          sleep 7
+          xcrun simctl io "$UDID" screenshot screenshots/player-dark-t7.png
           ls -lh screenshots
       - uses: actions/upload-artifact@v4
         with:

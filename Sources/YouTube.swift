@@ -29,6 +29,23 @@ func isKaraokeOrInstrumental(_ text: String, track: Track) -> Bool {
     return keywords.contains { t.contains($0) && !own.contains($0) }
 }
 
+// نسخة مختلفة الترتيب عن الأصلية (ريميكس/مسرّعة/حية/كفر...) = كلمات لا تركب
+// حتى لو تطابقت المدة (مثال Ride It: ريميكس David Puentez مدته 158 مقابل
+// الأصلية 157.6 فكان يفوز بالمطابقة). تُرفض إلا إن كانت الأغنية نفسها كذلك.
+func isAlternateVersion(_ text: String, track: Track) -> Bool {
+    let t = text.lowercased()
+    let own = track.trackName.lowercased()
+    let keywords = ["remix", "remixed", "sped up", "slowed", "reverb", "nightcore",
+                    "extended mix", "extended version", "radio edit", "club mix",
+                    "dance mix", "acoustic", "unplugged", "live at", "live version",
+                    "(live)", "cover", "tribute", "emulation", "8-bit", "16-bit",
+                    "originally performed", "in the style of", "mashup", "bootleg",
+                    "alternate", "demo version", "bass boosted", "8d audio",
+                    "piano version", "guitar version", "karaoke version",
+                    "ريمكس", "نسخة حية", "مسرعة", "مبطأة"]
+    return keywords.contains { t.contains($0) && !own.contains($0) }
+}
+
 private func searchOnce(_ query: String, track: Track) async -> [YTMatch] {
     guard let url = URL(string: "https://www.youtube.com/youtubei/v1/search?prettyPrint=false") else { return [] }
     var req = URLRequest(url: url, timeoutInterval: 5)
@@ -45,18 +62,27 @@ private func searchOnce(_ query: String, track: Track) async -> [YTMatch] {
     collectVideos(root, into: &found)
     guard !found.isEmpty else { return [] }
     let target = track.duration
-    let clean = found.filter { !isKaraokeOrInstrumental($0.title, track: track) }
+    let clean = found.filter {
+        !isKaraokeOrInstrumental($0.title, track: track)
+            && !isAlternateVersion($0.title, track: track)
+    }
     let scored = clean.map { m -> (YTMatch, Double) in
         var score = abs(m.duration - target)
         let t = m.title.lowercased()
         if t.contains("official audio") { score -= 15 }
         if t.contains("topic") { score -= 20 }
         if t.contains("official video") || t.contains("official music video") { score += 15 }
-        if t.contains("lyrics") || t.contains("live") || t.contains("cover") || t.contains("remix") { score += 20 }
+        if t.contains("lyrics") { score += 20 }
         return (m, score)
     }.sorted { $0.1 < $1.1 }
-    // رفض أي مرشح تختلف مدته عن الأغنية بأكثر من ١٠ ثوانٍ
-    return scored.filter { target > 0 && abs($0.0.duration - target) <= 10 }.map { $0.0 }
+    // مدة دقيقة: ±3 ثوانٍ عمومًا، وحتى ±6 فقط لقناة Topic/الصوت الرسمي
+    // (نسخة بترتيب مختلف قد تطابق المدة تقريبًا وتفسد تركيب الكلمات)
+    return scored.filter { m, _ in
+        guard target > 0 else { return false }
+        let diff = abs(m.duration - target)
+        let t = m.title.lowercased()
+        return diff <= 3 || (diff <= 6 && (t.contains("topic") || t.contains("official audio")))
+    }.map { $0.0 }
 }
 
 private func collectVideos(_ node: Any, into found: inout [YTMatch]) {
@@ -208,15 +234,22 @@ func fetchSaavnURL(_ track: Track) async -> URL? {
         let album = (r["album"] as? [String: Any])?["name"] as? String ?? ""
         let artists = ((r["artists"] as? [String: Any])?["primary"] as? [[String: Any]] ?? [])
             .compactMap { $0["name"] as? String }.joined(separator: " ")
-        guard !isKaraokeOrInstrumental(name + " " + album + " " + artists, track: track)
-        else { return nil }
+        let label = name + " " + album + " " + artists
+        guard !isKaraokeOrInstrumental(label, track: track),
+              !isAlternateVersion(label, track: track) else { return nil }
+        // الاسم يجب أن يطابق اسم الأغنية نفسه (لا نسخة بعنوان ممتد)
+        func norm(_ x: String) -> String {
+            x.lowercased().filter { $0.isLetter || $0.isNumber || $0 == " " }
+                .split(separator: " ").joined(separator: " ")
+        }
+        let nName = norm(name), nTrack = norm(track.trackName)
+        guard nName == nTrack || nName.hasPrefix(nTrack + " feat")
+                || nName.hasPrefix(nTrack + " featuring") else { return nil }
         let dur = Double(r["duration"] as? String ?? "") ?? 0
-        // رفض اختلاف المدة بأكثر من ١٠ ثوانٍ أو مدة مجهولة
-        guard dur > 0, abs(dur - track.duration) <= 10 else { return nil }
-        var score = abs(dur - track.duration)
-        if !name.lowercased().contains(track.trackName.lowercased().prefix(12)) { score += 60 }
-        return (score, link)
+        // مدة دقيقة ±4 ثوانٍ ومدة مجهولة مرفوضة
+        guard dur > 0, abs(dur - track.duration) <= 4 else { return nil }
+        return (abs(dur - track.duration), link)
     }.sorted { $0.0 < $1.0 }
-    guard let first = scored.first, first.0 <= 70 else { return nil }
+    guard let first = scored.first else { return nil }
     return URL(string: first.1)
 }

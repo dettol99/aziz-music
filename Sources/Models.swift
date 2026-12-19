@@ -43,6 +43,7 @@ final class Player: ObservableObject {
     @Published var queue: [Track] = []
     @Published var isPlaying = false
     @Published var lyrics: [LyricLine] = []
+    @Published var lyricsLoading = false
     @Published var favorites: [Track] = []
     @Published var playlists: [String: [Track]] = [:]
     @Published var shuffle = false
@@ -300,6 +301,8 @@ final class Player: ObservableObject {
 
     func fetchLyrics(_ track: Track) async {
         lyrics = []
+        lyricsLoading = true
+        defer { if current == track { lyricsLoading = false } }
         // ٠) توقيت كلمات حقيقي (Apple/Musixmatch عبر LyricsPlus) — يركب مع
         // الغناء فعلًا ويبدأ معه لا مع المقدمة الموسيقية
         if let lines = await fetchWordTimedLyrics(track), !lines.isEmpty {
@@ -321,7 +324,13 @@ final class Player: ObservableObject {
         if let url = sc.url,
            let (data, _) = try? await URLSession.shared.data(from: url),
            let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-            let cands = arr.filter { ($0["syncedLyrics"] as? String)?.isEmpty == false }
+            let cands = arr.filter {
+                    ($0["syncedLyrics"] as? String)?.isEmpty == false
+                        && abs(($0["duration"] as? Double ?? 0) - track.duration) <= 4
+                        && !isAlternateVersion(
+                            (($0["trackName"] as? String) ?? "") + " "
+                                + (($0["albumName"] as? String) ?? ""), track: track)
+                }
                 .sorted { abs(($0["duration"] as? Double ?? 0) - track.duration)
                         < abs(($1["duration"] as? Double ?? 0) - track.duration) }
             if let best = cands.first, let synced = best["syncedLyrics"] as? String {
@@ -334,7 +343,14 @@ final class Player: ObservableObject {
         if let url = qc.url,
            let (data, _) = try? await URLSession.shared.data(from: url),
            let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
-           let best = arr.first(where: { ($0["syncedLyrics"] as? String)?.isEmpty == false }),
+           let best = arr.filter {
+               ($0["syncedLyrics"] as? String)?.isEmpty == false
+                   && abs(($0["duration"] as? Double ?? 0) - track.duration) <= 4
+                   && !isAlternateVersion(
+                       (($0["trackName"] as? String) ?? "") + " "
+                           + (($0["albumName"] as? String) ?? ""), track: track)
+           }.sorted { abs(($0["duration"] as? Double ?? 0) - track.duration)
+                    < abs(($1["duration"] as? Double ?? 0) - track.duration) }.first,
            let synced = best["syncedLyrics"] as? String {
             lyrics = parseLRC(synced)
         }
@@ -354,12 +370,25 @@ final class Player: ObservableObject {
               (resp as? HTTPURLResponse)?.statusCode == 200,
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let arr = obj["lyrics"] as? [[String: Any]], !arr.isEmpty else { return nil }
-        // تحقق المدة: نسخة مختلفة المدة = توقيت غلط، ارفضها
-        if let meta = obj["metadata"] as? [String: Any],
-           let total = meta["totalDuration"] as? String {
-            let parts = total.split(separator: ":").compactMap { Double($0) }
-            if parts.count == 2, track.duration > 0,
-               abs(parts[0] * 60 + parts[1] - track.duration) > 12 { return nil }
+        // هوية ومدة دقيقة: نسخة مختلفة (ريميكس بمدة قريبة) = توقيت لا يركب
+        if let meta = obj["metadata"] as? [String: Any] {
+            if let total = meta["totalDuration"] as? String {
+                let parts = total.split(separator: ":").compactMap { Double($0) }
+                if parts.count == 2, track.duration > 0,
+                   abs(parts[0] * 60 + parts[1] - track.duration) > 4 { return nil }
+            }
+            func norm(_ x: String) -> String {
+                x.lowercased().filter { $0.isLetter || $0.isNumber || $0 == " " }
+                    .split(separator: " ").joined(separator: " ")
+            }
+            if let t = meta["title"] as? String, norm(t) != norm(track.trackName),
+               isAlternateVersion(t, track: track) { return nil }
+            if let a = meta["artist"] as? String {
+                let primary = norm(track.artistName).split(separator: " ").first.map(String.init) ?? ""
+                if !primary.isEmpty, !norm(a).contains(primary) { return nil }
+            }
+            if let album = meta["album"] as? String,
+               isAlternateVersion(album, track: track) { return nil }
         }
         let lines: [LyricLine] = arr.compactMap { item in
             guard let ms = item["time"] as? Double,

@@ -8,6 +8,7 @@ struct PlayerView: View {
     @AppStorage("lyricsSize") var lyricsSize = 36.0
     @State var dominant = Color(red: 0.25, green: 0.12, blue: 0.2)
     @State var dominantBottom = Color(red: 0.18, green: 0.09, blue: 0.15)
+    @State var lyricsEntered = false
 
     // وقت الكلمات = وقت المشغّل الحقيقي (بلا تقديم مصطنع يسبق الغناء)
     var lyricTime: Double { clock.time }
@@ -29,13 +30,15 @@ struct PlayerView: View {
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                // خلفية متناسقة مع البوستر: لون مستخرج من الغلاف يملأ الشاشة
-                // من ألوان البوستر نفسه: فاتح = خلفية فاتحة كلها، غامق = أغمق شوي،
-                // بلا ظل أسود ثابت من تحت
+                // خلفية Octave: صورة البوستر نفسها مكبرة وضبابية بقوة وتتنفس
+                // ببطء (انجراف ألوان مع الوقت) — لا لون سادة ولا ضبابية ثابتة،
+                // واللون المستخرج تحتها قاعدة فقط أثناء التحميل وحول الحواف
                 LinearGradient(colors: [dominant, dominantBottom],
                                startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
                 .animation(.easeInOut(duration: 0.8), value: dominant)
+                ArtworkBackdrop(url: player.current?.artwork, size: geo.size)
+                    .ignoresSafeArea()
 
                 if geo.size.width > geo.size.height {
                     HStack(spacing: 32) {
@@ -143,16 +146,36 @@ CachedImage(url: player.current?.artwork)
             ScrollView {
                 VStack(alignment: .leading, spacing: 30) {
                     if player.lyrics.isEmpty {
-                        Text("الكلمات غير متوفرة لهذي الأغنية")
-                            .font(.system(size: 28, weight: .bold)).opacity(0.7)
+                        if player.lyricsLoading {
+                            Text("···").font(.system(size: 34, weight: .bold)).opacity(0.55)
+                        } else {
+                            Text("الكلمات غير متوفرة لهذي الأغنية")
+                                .font(.system(size: 28, weight: .bold)).opacity(0.7)
+                        }
                     }
                     ForEach(Array(player.lyrics.enumerated()), id: \.element.id) { i, line in
+                        // دخول ناعم متدرج من حول السطر النشط، لا انكباب دفعة
+                        // واحدة بعد البوستر
                         lyricText(line, index: i)
                             .id(i)
+                            .opacity(lyricsEntered ? 1 : 0)
+                            .offset(y: lyricsEntered ? 0 : 30)
+                            .blur(radius: lyricsEntered ? 0 : 7)
+                            .animation(.spring(response: 0.72, dampingFraction: 0.9)
+                                .delay(0.12 + Double(min(abs(i - max(activeIndex, 0)), 10)) * 0.055),
+                                       value: lyricsEntered)
                             .onTapGesture { player.seek(line.time) }
                     }
                 }
                 .padding(.vertical, 120).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .onAppear {
+                lyricsEntered = false
+                DispatchQueue.main.async { lyricsEntered = true }
+            }
+            .onChange(of: player.lyrics.first?.id) { _, _ in
+                lyricsEntered = false
+                DispatchQueue.main.async { lyricsEntered = true }
             }
             .onChange(of: activeIndex) { _, v in
                 guard v >= 0 else { return }
@@ -380,11 +403,20 @@ struct LyricLineView: View {
                     c.scaleBy(x: scale, y: scale)
                     c.translateBy(x: -unit.center.x, y: -unit.center.y)
                 }
-                // شادو خفيف ورا النص مثل Octave
-                c.draw(Text(unit.text)
+                // توهّج ظلام خفيف حول الحرف مثل Octave (هالة ضبابية متمركزة
+                // حول الحرف نفسه، لا ظل مزاح): طبقة عريضة ناعمة ثم أضيق
+                var wide = c
+                wide.addFilter(.blur(radius: 9))
+                wide.draw(Text(unit.text)
                         .font(.system(size: fontSize, weight: .bold))
-                        .foregroundColor(.black.opacity(alpha * 0.32)),
-                       at: CGPoint(x: unit.center.x, y: unit.center.y + 2.5), anchor: .center)
+                        .foregroundColor(.black.opacity(alpha * 0.42)),
+                       at: unit.center, anchor: .center)
+                var tight = c
+                tight.addFilter(.blur(radius: 3))
+                tight.draw(Text(unit.text)
+                        .font(.system(size: fontSize, weight: .bold))
+                        .foregroundColor(.black.opacity(alpha * 0.38)),
+                       at: unit.center, anchor: .center)
                 c.draw(Text(unit.text)
                         .font(.system(size: fontSize, weight: .bold))
                         .foregroundColor(.white.opacity(alpha)),
@@ -455,5 +487,83 @@ struct LyricLayout {
         units = placed
         charCount = text.count
         height = CGFloat(row + 1) * lineH + 6
+    }
+}
+
+
+// MARK: - خلفية البوستر الضبابية المتحركة (أسلوب Octave/Apple Music)
+// الصورة نفسها مصغّرة (التصغير نفسه ضبابية رخيصة) ثم مكبرة فوق الشاشة
+// بضبابية قوية، تنجرف وتتنفس ببطء فتتبدل أماكن الألوان مع الوقت.
+// طبقتان بانجراف مختلف الاتجاه/الفترة تعطيان إحساس تنفس الألوان،
+// والتبديل بين أغنية وأخرى تلاشٍ متقاطع ناعم.
+struct ArtworkBackdrop: View {
+    let url: String?
+    let size: CGSize
+    @State private var current: UIImage?
+    @State private var previous: UIImage?
+    @State private var fade = 1.0
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            ZStack {
+                if let previous, fade < 1 {
+                    layer(previous, t: t, seed: 0)
+                }
+                if let current {
+                    layer(current, t: t, seed: 1).opacity(fade)
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .clipped()
+        }
+        .task(id: url) { await load() }
+        .allowsHitTesting(false)
+    }
+
+    func layer(_ img: UIImage, t: Double, seed: Double) -> some View {
+        // انجراف بطيء غير متزامن: فترات ~23 و~31 ثانية وتنفس مقياس ~19 ثانية
+        let dx = sin(t / 23 * 2 * .pi + seed) * size.width * 0.055
+        let dy = cos(t / 31 * 2 * .pi + seed * 2) * size.height * 0.05
+        let dx2 = cos(t / 29 * 2 * .pi + seed) * size.width * 0.04
+        let dy2 = sin(t / 19 * 2 * .pi + seed * 3) * size.height * 0.045
+        let breathe = 1.72 + 0.13 * sin(t / 19 * 2 * .pi + seed)
+        return ZStack {
+            Image(uiImage: img).resizable().scaledToFill()
+                .frame(width: size.width, height: size.height)
+                .scaleEffect(breathe)
+                .offset(x: dx, y: dy)
+                .blur(radius: 55)
+                .saturation(1.45)
+            Image(uiImage: img).resizable().scaledToFill()
+                .frame(width: size.width, height: size.height)
+                .scaleEffect(breathe * 1.18)
+                .rotationEffect(.degrees(180))
+                .offset(x: dx2, y: dy2)
+                .blur(radius: 70)
+                .saturation(1.5)
+                .opacity(0.55)
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+    }
+
+    func load() async {
+        guard let url, let u = URL(string: url) else { return }
+        let img: UIImage?
+        if let hit = ImageCache.shared.object(forKey: url as NSString) { img = hit }
+        else if let (data, _) = try? await URLSession.shared.data(from: u) {
+            img = UIImage(data: data)
+            if let img { ImageCache.shared.setObject(img, forKey: url as NSString) }
+        } else { img = nil }
+        guard let img else { return }
+        // تصغير إلى 160px: ضبابية طبيعية وأداء خفيف رغم الحركة المستمرة
+        let small = UIGraphicsImageRenderer(size: CGSize(width: 160, height: 160)).image { _ in
+            img.draw(in: CGRect(x: 0, y: 0, width: 160, height: 160))
+        }
+        previous = current
+        current = small
+        fade = 0
+        withAnimation(.easeInOut(duration: 1.1)) { fade = 1 }
     }
 }
