@@ -150,7 +150,7 @@ final class Player: ObservableObject {
             }
             group.addTask {
                 let cands = await searchYouTube(track)
-                let top = Array(cands.prefix(4))
+                let top = Array(cands.prefix(6))
                 return await withTaskGroup(of: [(URL, Double)].self) { inner in
                     for c in top {
                         inner.addTask {
