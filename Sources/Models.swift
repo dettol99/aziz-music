@@ -70,7 +70,7 @@ final class Player: ObservableObject {
         }
         YTEngine.shared.onPlaying = { [weak self] in
             guard let self, self.isFull else { return }
-            self.isPlaying = true; self.loadingFull = false; self.fullError = nil
+            self.isPlaying = true; self.loadingFull = false; self.fullError = nil; YTEngine.shared.setVolume(self.volume)
         }
     }
 
