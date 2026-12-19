@@ -2,22 +2,21 @@ import SwiftUI
 
 struct PlayerView: View {
     @EnvironmentObject var player: Player
+    @ObservedObject var clock: PlaybackClock
     @Environment(\.dismiss) var dismiss
     @State var mode = 0 // 0 lyrics, 1 queue
     @AppStorage("lyricsSize") var lyricsSize = 36.0
 
     var activeIndex: Int {
         var idx = 0
-        for (i, l) in player.lyrics.enumerated() where l.time <= player.time { idx = i }
+        for (i, l) in player.lyrics.enumerated() where l.time <= clock.time { idx = i }
         return idx
     }
 
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                AsyncImage(url: URL(string: player.current?.artwork ?? "")) { img in
-                    img.resizable().scaledToFill()
-                } placeholder: { GlassBackground() }
+                CachedImage(url: player.current?.artwork)
                 .frame(width: geo.size.width, height: geo.size.height)
                 .blur(radius: 60).overlay(Color.black.opacity(0.25))
                 .ignoresSafeArea()
@@ -40,9 +39,7 @@ struct PlayerView: View {
 
     func controls(width: CGFloat) -> some View {
         VStack(spacing: 14) {
-            AsyncImage(url: URL(string: player.current?.artwork ?? "")) { img in
-                img.resizable().scaledToFill()
-            } placeholder: { Color.white.opacity(0.2) }
+CachedImage(url: player.current?.artwork)
             .frame(width: width, height: width)
             .clipShape(RoundedRectangle(cornerRadius: 14))
             .shadow(radius: 20)
@@ -62,13 +59,13 @@ struct PlayerView: View {
             }.frame(width: width)
 
             VStack(spacing: 4) {
-                Slider(value: Binding(get: { player.time }, set: { player.seek($0) }),
-                       in: 0...max(player.duration, 1))
+                Slider(value: Binding(get: { clock.time }, set: { player.seek($0) }),
+                       in: 0...max(clock.duration, 1))
                 .tint(.white)
                 HStack {
-                    Text(fmt(player.time)).font(.system(size: 11))
+                    Text(fmt(clock.time)).font(.system(size: 11))
                     Spacer(); Text(player.loadingFull ? "جارٍ جلب الكاملة…" : (player.isFull ? "كاملة · YouTube" : "معاينة ٣٠ ثانية")).font(.system(size: 11)).opacity(0.8); Spacer()
-                    Text("-" + fmt(max(player.duration - player.time, 0))).font(.system(size: 11))
+                    Text("-" + fmt(max(clock.duration - clock.time, 0))).font(.system(size: 11))
                 }
             }.frame(width: width)
 
@@ -138,7 +135,7 @@ struct PlayerView: View {
         let active = index == activeIndex
         let distance = abs(index - activeIndex)
         let nextTime = index + 1 < player.lyrics.count ? player.lyrics[index + 1].time : line.time + 4
-        let progress = active ? min(max((player.time - line.time) / max(nextTime - line.time, 0.1), 0), 1) : 0
+        let progress = active ? min(max((clock.time - line.time) / max(nextTime - line.time, 0.1), 0), 1) : 0
         let words = line.text.split(separator: " ").map(String.init)
         let lit = Int(progress * Double(words.count))
         return HStack(spacing: 8) {
@@ -164,8 +161,7 @@ struct PlayerView: View {
             List {
                 ForEach(player.queue) { t in
                     HStack(spacing: 10) {
-                        AsyncImage(url: URL(string: t.artwork ?? "")) { img in img.resizable().scaledToFill() }
-                            placeholder: { Color.white.opacity(0.2) }
+CachedImage(url: t.artwork)
                         .frame(width: 44, height: 44).clipShape(RoundedRectangle(cornerRadius: 6))
                         VStack(alignment: .leading) {
                             Text(t.trackName).bold().lineLimit(1)
