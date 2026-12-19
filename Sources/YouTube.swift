@@ -98,16 +98,16 @@ final class YTEngine: NSObject, ObservableObject, WKScriptMessageHandler {
         var player;
         function onYouTubeIframeAPIReady(){
           player = new YT.Player('p',{width:'100%',height:'100%',
-            playerVars:{playsinline:1,controls:1,rel:0,modestbranding:1,autoplay:1,origin:'https://www.youtube.com'},
+            playerVars:{playsinline:1,controls:1,rel:0,modestbranding:1,autoplay:1,mute:1,origin:'https://www.youtube.com'},
             events:{onReady:function(){window.webkit.messageHandlers.yt.postMessage({type:'ready'})},
                     onStateChange:function(e){window.webkit.messageHandlers.yt.postMessage({type:'state',state:e.data})},
                     onError:function(e){window.webkit.messageHandlers.yt.postMessage({type:'error',code:e.data})}}});
         }
-        function load(id){ if(player&&player.loadVideoById)player.loadVideoById(id); }
+        function load(id){ if(player&&player.loadVideoById){player.mute();player.loadVideoById(id);player.playVideo();} }
         function play(){ if(player)player.playVideo(); }
         function pause(){ if(player)player.pauseVideo(); }
         function seek(t){ if(player)player.seekTo(t,true); }
-        function vol(v){ if(player)player.setVolume(v); }
+        function vol(v){ if(player){player.unMute();player.setVolume(v);} }
         function info(){ if(!player||!player.getCurrentTime)return null;
           return {t:player.getCurrentTime(),d:player.getDuration()}; }
         </script></body></html>
