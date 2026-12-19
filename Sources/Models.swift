@@ -18,10 +18,13 @@ struct Track: Identifiable, Codable, Hashable {
 
 struct SearchResponse: Decodable { let results: [Track] }
 
+struct LyricWord { let time: Double; let text: String }
+
 struct LyricLine: Identifiable {
     let id = UUID()
     let time: Double
     let text: String
+    var words: [LyricWord] = [] // توقيت كلمة-بكلمة إن وُجد بصيغة Enhanced LRC
 }
 
 @MainActor
@@ -72,7 +75,7 @@ final class Player: ObservableObject {
     func setupAudio() {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
         try? AVAudioSession.sharedInstance().setActive(true)
-        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 0.033, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
                 let t = self.av.currentTime().seconds
@@ -335,14 +338,27 @@ final class Player: ObservableObject {
     }
 
     private func parseLRC(_ synced: String) -> [LyricLine] {
-        synced.split(separator: "\n").compactMap { line in
-            let s = String(line)
+        synced.split(separator: "\n").compactMap { raw in
+            let s = String(raw)
             guard s.hasPrefix("["), let close = s.firstIndex(of: "]") else { return nil }
             let stamp = s[s.index(after: s.startIndex)..<close]
             let parts = stamp.split(separator: ":")
             guard parts.count == 2, let m = Double(parts[0]), let sec = Double(parts[1]) else { return nil }
-            let text = String(s[s.index(after: close)...]).trimmingCharacters(in: .whitespaces)
-            return text.isEmpty ? nil : LyricLine(time: m * 60 + sec, text: text)
+            var rest = String(s[s.index(after: close)...])
+            // Enhanced LRC: <mm:ss.xx>كلمة — توقيت حقيقي لكل كلمة إن توفر
+            var words: [LyricWord] = []
+            while let lt = rest.firstIndex(of: "<"), let gt = rest.firstIndex(of: ">"), lt < gt {
+                let tag = rest[rest.index(after: lt)..<gt].split(separator: ":")
+                let after = String(rest[rest.index(after: gt)...])
+                let word = after.split(separator: "<").first.map(String.init) ?? ""
+                if tag.count == 2, let wm = Double(tag[0]), let ws = Double(tag[1]),
+                   !word.trimmingCharacters(in: .whitespaces).isEmpty {
+                    words.append(LyricWord(time: wm * 60 + ws, text: word))
+                }
+                rest = String(rest[..<lt]) + after
+            }
+            let text = rest.trimmingCharacters(in: .whitespaces)
+            return text.isEmpty ? nil : LyricLine(time: m * 60 + sec, text: text, words: words)
         }
     }
 
