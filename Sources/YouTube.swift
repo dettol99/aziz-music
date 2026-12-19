@@ -70,47 +70,117 @@ private func collectVideos(_ node: Any, into found: inout [YTMatch]) {
 }
 
 
-// استخراج رابط صوت مباشر عبر Innertube بعميل iOS: رابط m4a كامل يُشغَّل بـAVPlayer بلا مشغّل مرئي.
-func fetchAudioURL(videoId: String) async -> URL? {
-    let clients: [(String, String, String, [String: Any])] = [
-        ("IOS", "20.10.4", "5", ["deviceMake": "Apple", "deviceModel": "iPhone16,2",
-                                  "osName": "iOS", "osVersion": "18.3.2.22D82"]),
-        ("ANDROID_VR", "1.65.10", "28", ["deviceMake": "Oculus", "deviceModel": "Quest 3",
-                                          "osName": "Android", "osVersion": "12L", "androidSdkVersion": 32])
-    ]
-    // العميلان بالتوازي، أول رابط يرجع يفوز
-    return await withTaskGroup(of: URL?.self) { group in
-        for c in clients { group.addTask { await fetchAudioURL(videoId: videoId, client: c) } }
-        for await u in group { if let u { group.cancelAll(); return u } }
+// الأغنية الكاملة عبر عميل VISIONOS + visitorData: يرجع hlsManifestUrl
+// يشغّله AVPlayer بمقاطع صغيرة، ورابط صوت مباشر احتياطًا من نفس الرد.
+// (عميلا IOS/ANDROID_VR أُزيلا: الأول يرد 403 عند البث المفتوح والثاني LOGIN_REQUIRED.)
+
+struct YouTubeStream {
+    let hls: URL?
+    let audio: URL?
+}
+
+// visitorData يُجلب من sw.js_data ويُحفظ ~12 ساعة؛ بدونه يرد VISIONOS بـLOGIN_REQUIRED.
+enum VisitorData {
+    static func get(forceRefresh: Bool = false) async -> String? {
+        let defaults = UserDefaults.standard
+        if !forceRefresh,
+           let cached = defaults.string(forKey: "visitorData"),
+           let date = defaults.object(forKey: "visitorDataDate") as? Date,
+           Date().timeIntervalSince(date) < 12 * 3600 {
+            return cached
+        }
+        guard let url = URL(string: "https://www.youtube.com/sw.js_data"),
+              let (data, _) = try? await URLSession.shared.data(
+                  for: URLRequest(url: url, timeoutInterval: 5)),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        let jsonText = text.hasPrefix(")]}'") ? String(text.drop(while: { $0 != "\n" }).dropFirst()) : text
+        guard let jsonData = jsonText.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: jsonData) else { return nil }
+        func at(_ node: Any?, _ i: Int) -> Any? { (node as? [Any])?[safe: i] }
+        var vd = at(at(at(at(root, 0), 2), 0), 0).flatMap { at($0, 13) } as? String
+        if vd == nil { vd = at(at(at(root, 0), 2), 6) as? String }
+        if vd == nil { vd = findVisitorData(root) }
+        guard let vd, vd.count > 50 else { return nil }
+        defaults.set(vd, forKey: "visitorData")
+        defaults.set(Date(), forKey: "visitorDataDate")
+        return vd
+    }
+
+    private static func findVisitorData(_ node: Any) -> String? {
+        if let s = node as? String, s.hasPrefix("Cgt"), s.count > 50 { return s }
+        if let arr = node as? [Any] {
+            for v in arr { if let hit = findVisitorData(v) { return hit } }
+        }
         return nil
     }
 }
 
-private func fetchAudioURL(videoId: String,
-                           client c: (String, String, String, [String: Any])) async -> URL? {
-    let (name, version, cid, extra) = c
-    guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else { return nil }
-    var client: [String: Any] = ["clientName": name, "clientVersion": version, "hl": "en", "gl": "US"]
-    for (k, v) in extra { client[k] = v }
+extension Array {
+    subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
+}
+
+private enum PlayerReply {
+    case ok(YouTubeStream)
+    case loginRequired
+    case failed
+}
+
+func fetchYouTubeStream(videoId: String) async -> YouTubeStream? {
+    guard let vd = await VisitorData.get() else { return nil }
+    switch await playerRequest(videoId: videoId, visitorData: vd) {
+    case .ok(let stream): return stream
+    case .failed: return nil
+    case .loginRequired:
+        // تجديد visitorData وإعادة محاولة مرة واحدة
+        guard let fresh = await VisitorData.get(forceRefresh: true),
+              case .ok(let stream) = await playerRequest(videoId: videoId, visitorData: fresh)
+        else { return nil }
+        return stream
+    }
+}
+
+private func playerRequest(videoId: String, visitorData vd: String) async -> PlayerReply {
+    guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else { return .failed }
     var req = URLRequest(url: url, timeoutInterval: 5)
     req.httpMethod = "POST"
     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    req.setValue(cid, forHTTPHeaderField: "X-YouTube-Client-Name")
-    req.setValue(version, forHTTPHeaderField: "X-YouTube-Client-Version")
-    req.setValue("com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+    req.setValue("101", forHTTPHeaderField: "X-YouTube-Client-Name")
+    req.setValue("1.02", forHTTPHeaderField: "X-YouTube-Client-Version")
+    req.setValue(vd, forHTTPHeaderField: "X-Goog-Visitor-Id")
+    req.setValue("com.google.ios.youtube/1.02 (RealityDevice14,1; U; CPU visionOS 2_0 like Mac OS X;)",
                  forHTTPHeaderField: "User-Agent")
+    let client: [String: Any] = [
+        "clientName": "VISIONOS", "clientVersion": "1.02", "hl": "en", "gl": "US",
+        "visitorData": vd, "deviceMake": "Apple", "deviceModel": "RealityDevice14,1",
+        "osName": "visionOS", "osVersion": "2.0"
+    ]
     req.httpBody = try? JSONSerialization.data(withJSONObject: [
-        "context": ["client": client], "videoId": videoId])
+        "context": ["client": client],
+        "videoId": videoId,
+        "playbackContext": ["contentPlaybackContext": ["html5Preference": "HTML5_PREF_WANTS"]]
+    ])
     guard let (data, _) = try? await URLSession.shared.data(for: req),
-          let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          (root["playabilityStatus"] as? [String: Any])?["status"] as? String == "OK",
-          let sd = root["streamingData"] as? [String: Any],
-          let formats = sd["adaptiveFormats"] as? [[String: Any]] else { return nil }
+          let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return .failed }
+    let status = (root["playabilityStatus"] as? [String: Any])?["status"] as? String
+    if status == "LOGIN_REQUIRED" { return .loginRequired }
+    guard status == "OK", let sd = root["streamingData"] as? [String: Any] else { return .failed }
+    let hls = (sd["hlsManifestUrl"] as? String).flatMap(URL.init(string:))
+    let formats = sd["adaptiveFormats"] as? [[String: Any]] ?? []
     let audio = formats.filter {
         ($0["mimeType"] as? String)?.hasPrefix("audio/mp4") == true && $0["url"] is String
     }.sorted { ($0["bitrate"] as? Int ?? 0) > ($1["bitrate"] as? Int ?? 0) }
-    if let best = audio.first, let s = best["url"] as? String { return URL(string: s) }
-    return nil
+    let audioURL = (audio.first?["url"] as? String).flatMap(URL.init(string:))
+    if hls == nil && audioURL == nil { return .failed }
+    return .ok(YouTubeStream(hls: hls, audio: audioURL))
+}
+
+// فحص الرابط بطلب صغير قبل إعلان «كاملة» حتى لا يعلّق AVPlayer عند أول قراءة.
+func probeStream(_ url: URL) async -> Bool {
+    var req = URLRequest(url: url, timeoutInterval: 4)
+    req.setValue("bytes=0-2047", forHTTPHeaderField: "Range")
+    guard let (_, resp) = try? await URLSession.shared.data(for: req),
+          let http = resp as? HTTPURLResponse else { return false }
+    return http.statusCode == 200 || http.statusCode == 206
 }
 
 // مصدر بديل للأغنية الكاملة: JioSaavn عبر واجهة بحث عامة، رابط m4a مباشر.
