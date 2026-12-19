@@ -8,10 +8,11 @@ struct PlayerView: View {
     @AppStorage("lyricsSize") var lyricsSize = 36.0
     @State var dominant = Color(red: 0.25, green: 0.12, blue: 0.2)
 
-    // تقديم الكلمات ٠٫٤ ثانية لتعويض زمن عرض البث حتى تركب مع الصوت
-    var lyricTime: Double { clock.time + 0.5 }
+    // وقت الكلمات = وقت المشغّل الحقيقي (بلا تقديم مصطنع يسبق الغناء)
+    var lyricTime: Double { clock.time }
     var activeIndex: Int {
-        var idx = 0
+        // قبل أول سطر (مقدمة موسيقية) لا سطر نشط — الكلمات تبدأ مع الغناء
+        var idx = -1
         for (i, l) in player.lyrics.enumerated() where l.time <= lyricTime { idx = i }
         return idx
     }
@@ -153,75 +154,23 @@ CachedImage(url: player.current?.artwork)
                 .padding(.vertical, 120).frame(maxWidth: .infinity, alignment: .leading)
             }
             .onChange(of: activeIndex) { _, v in
-                withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(v, anchor: .center) }
+                guard v >= 0 else { return }
+                withAnimation(.spring(response: 0.55, dampingFraction: 0.9)) {
+                    proxy.scrollTo(v, anchor: .center)
+                }
             }
         }
     }
 
-    // تعبئة حرفًا حرفًا مثل Octave: الحرف الجاري أكبر ثم يصغر،
-    // وسرعة التعبئة متناسبة مع مدة السطر (السطر الطويل يمشي ببطء)
+    // سطر كلمات مرسوم بـCanvas بتخطيط ثابت محسوب مرة واحدة:
+    // مواضع الحروف لا تتغير أبدًا، والتكبير تحويل بصري فقط — لا اهتزاز.
     func lyricText(_ line: LyricLine, index: Int) -> some View {
-        let active = index == activeIndex
-        let distance = abs(index - activeIndex)
-        let chars = Array(line.text)
-        // موضع التعبئة بالحروف (كسري) عند اللحظة الحالية
-        var fill: Double = active ? 0 : (index < activeIndex ? Double(chars.count) : 0)
-        if active {
-            if line.words.count > 1 {
-                // توقيت كلمات حقيقي: امشِ داخل الكلمة الجارية بحروفها
-                var pos = 0.0
-                for (wi, w) in line.words.enumerated() {
-                    let wEnd = wi + 1 < line.words.count ? line.words[wi + 1].time : w.time + 1.5
-                    let wChars = Double(w.text.count)
-                    if lyricTime >= wEnd { pos += wChars }
-                    else if lyricTime > w.time {
-                        pos += wChars * (lyricTime - w.time) / max(wEnd - w.time, 0.05)
-                        break
-                    } else { break }
-                }
-                fill = min(pos, Double(chars.count))
-            } else {
-                // بلا توقيت كلمات: أوزان حروف (مسافة أخف، علامة ترقيم وقفة)
-                // موزعة على مدة السطر كاملة حتى تنتهي قبل السطر التالي بقليل
-                let nextTime = index + 1 < player.lyrics.count ? player.lyrics[index + 1].time : line.time + 4
-                let span = max((nextTime - line.time) * 0.92, 0.3)
-                let weights = chars.map { c -> Double in
-                    if c == " " { return 0.55 }
-                    if ",.!?؟،".contains(c) { return 2.2 }
-                    return 1.0
-                }
-                let total = weights.reduce(0, +)
-                var target = min(max((lyricTime - line.time) / span, 0), 1) * total
-                var pos = 0.0
-                for w in weights {
-                    if target >= w { target -= w; pos += 1 }
-                    else { pos += target / w; break }
-                }
-                fill = pos
-            }
-        }
-        var attr = AttributedString()
-        for (ci, c) in chars.enumerated() {
-            var run = AttributedString(String(c))
-            let frac = min(max(fill - Double(ci), 0), 1) // نسبة تعبئة هذا الحرف
-            if active {
-                run.foregroundColor = .white.opacity(0.38 + 0.62 * frac)
-                // الحرف الجاري (قيد التعبئة) يكبر ثم يصغر بعد اكتماله
-                let bump = (frac > 0 && frac < 1) ? sin(frac * .pi) : 0
-                run.font = .system(size: lyricsSize * (1 + 0.22 * bump), weight: .bold)
-                run.baselineOffset = -lyricsSize * 0.11 * bump
-            } else {
-                run.foregroundColor = .white.opacity(distance == 1 ? 0.55 : 0.32)
-                run.font = .system(size: lyricsSize, weight: .bold)
-            }
-            attr += run
-        }
-        return Text(attr)
-            .lineSpacing(10)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .blur(radius: active ? 0 : min(Double(distance) * 1.1, 3.5))
-            .animation(.easeInOut(duration: 0.25), value: activeIndex)
+        let nextTime = index + 1 < player.lyrics.count ? player.lyrics[index + 1].time : line.time + 4
+        return LyricLineView(line: line, nextTime: nextTime,
+                             state: index == activeIndex ? .active
+                                  : (index < activeIndex ? .past : .future),
+                             distance: abs(index - max(activeIndex, 0)),
+                             fontSize: lyricsSize, player: player)
     }
 
     var queuePane: some View {
@@ -308,5 +257,182 @@ CachedImage(url: t.artwork)
 
     func fmt(_ t: Double) -> String {
         let s = Int(t); return "\(s / 60):" + String(format: "%02d", s % 60)
+    }
+}
+
+// MARK: - رسم سطر الكلمات (أسلوب AMLL: تخطيط ثابت + تحويل بصري)
+
+enum LyricLineState { case past, active, future }
+
+struct LyricLineView: View {
+    let line: LyricLine
+    let nextTime: Double
+    let state: LyricLineState
+    let distance: Int
+    let fontSize: Double
+    let player: Player
+    @State private var measuredHeight: CGFloat = 54
+
+    var body: some View {
+        GeometryReader { geo in
+            let layout = LyricLayout(text: line.text, width: geo.size.width, fontSize: fontSize)
+            Group {
+                if state == .active {
+                    // إطار بصرية ناعمة: الوقت يُقرأ من المشغّل مباشرة كل إطار
+                    TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { _ in
+                        canvas(layout: layout, time: player.currentTimeNow())
+                    }
+                } else {
+                    canvas(layout: layout, time: state == .past ? .infinity : -.infinity)
+                }
+            }
+            .onAppear { measuredHeight = layout.height }
+            .onChange(of: geo.size.width) { _, _ in measuredHeight = layout.height }
+        }
+        .frame(height: measuredHeight)
+        .blur(radius: state == .active ? 0 : min(Double(distance) * 1.0, 3.2))
+        .animation(.easeInOut(duration: 0.35), value: state == .active)
+    }
+
+    // موضع التعبئة بالحروف (كسري) عند لحظة معينة
+    func fill(at time: Double, charCount: Int) -> Double {
+        if time == .infinity { return Double(charCount) }
+        if time == -.infinity || time < line.time { return 0 }
+        if line.words.count > 1 {
+            // توقيت كلمات حقيقي: امشِ داخل الكلمة الجارية بحروفها الموزونة
+            var pos = 0.0
+            for w in line.words {
+                let wChars = Double(w.text.count)
+                if time >= w.end { pos += wChars }
+                else if time > w.time {
+                    pos += wChars * weightedProgress(text: w.text,
+                        fraction: (time - w.time) / max(w.end - w.time, 0.05))
+                    break
+                } else { break }
+            }
+            return min(pos, Double(charCount))
+        }
+        // بلا توقيت كلمات: مدة غناء مقدّرة من طول السطر، لا تُمدد على
+        // فجوة موسيقية طويلة (هذا كان يبطئها أو يسرّعها بشكل متقلب)
+        let gap = max(nextTime - line.time, 0.4)
+        let sung = min(max(Double(charCount) / 10.5, 1.4), 6.5)
+        let span = min(gap * 0.95, sung)
+        let fraction = min(max((time - line.time) / span, 0), 1)
+        return weightedProgress(text: line.text, fraction: fraction) * Double(charCount)
+    }
+
+    // تقدم موزون: المسافة أخف، علامة الترقيم وقفة أطول
+    func weightedProgress(text: String, fraction: Double) -> Double {
+        let chars = Array(text)
+        guard !chars.isEmpty else { return 0 }
+        let weights = chars.map { c -> Double in
+            if c == " " { return 0.5 }
+            if ",.!?؟،؛:".contains(c) { return 2.0 }
+            return 1.0
+        }
+        let total = weights.reduce(0, +)
+        var target = min(max(fraction, 0), 1) * total
+        var pos = 0.0
+        for w in weights {
+            if target >= w { target -= w; pos += 1 }
+            else { pos += target / w; break }
+        }
+        return pos / Double(chars.count)
+    }
+
+    func canvas(layout: LyricLayout, time: Double) -> some View {
+        let fillPos = fill(at: time, charCount: layout.charCount)
+        return Canvas { ctx, _ in
+            for unit in layout.units {
+                if unit.text == " " { continue }
+                let frac = min(max((fillPos - Double(unit.charStart))
+                                   / Double(max(unit.charCount, 1)), 0), 1)
+                let alpha: Double
+                switch state {
+                case .active: alpha = 0.36 + 0.64 * frac
+                case .past: alpha = 0.5
+                case .future: alpha = distance == 1 ? 0.55 : 0.34
+                }
+                // الوحدة الجارية تكبر ثم تصغر — تحويل بصري حول مركزها فقط،
+                // لا يمسّ مواضع البقية فلا يهتز السطر
+                let bump = (state == .active && frac > 0 && frac < 1)
+                    ? sin(frac * .pi) : 0
+                var c = ctx
+                if bump > 0 {
+                    let scale = 1 + 0.14 * bump
+                    c.translateBy(x: unit.center.x, y: unit.center.y)
+                    c.scaleBy(x: scale, y: scale)
+                    c.translateBy(x: -unit.center.x, y: -unit.center.y)
+                }
+                c.draw(Text(unit.text)
+                        .font(.system(size: fontSize, weight: .bold))
+                        .foregroundColor(.white.opacity(alpha)),
+                       at: unit.center, anchor: .center)
+            }
+        }
+    }
+}
+
+// تخطيط ثابت: مواضع وحدات محسوبة من قياس الخط مرة واحدة لكل عرض.
+// لاتيني: وحدة لكل حرف. عربي: وحدة لكل كلمة حتى لا تنفصل الحروف المتصلة.
+struct LyricLayout {
+    struct Unit { let text: String; let center: CGPoint
+                  let charStart: Int; let charCount: Int }
+    let units: [Unit]
+    let charCount: Int
+    let height: CGFloat
+
+    init(text: String, width: CGFloat, fontSize: Double) {
+        let font = UIFont.systemFont(ofSize: fontSize, weight: .bold)
+        let rtl = text.unicodeScalars.contains { (0x0600...0x06FF).contains($0.value) }
+        let lineH = fontSize * 1.32
+        func w(_ s: String) -> CGFloat {
+            (s as NSString).size(withAttributes: [.font: font]).width
+        }
+        // وحدات: كلمات ومسافات (عربي) أو حروف (لاتيني)
+        var rawUnits: [String] = []
+        if rtl {
+            var cur = ""
+            for c in text {
+                if c == " " { if !cur.isEmpty { rawUnits.append(cur); cur = "" }
+                              rawUnits.append(" ") }
+                else { cur.append(c) }
+            }
+            if !cur.isEmpty { rawUnits.append(cur) }
+        } else {
+            rawUnits = text.map(String.init)
+        }
+        // التفاف بالكلمات حتى لا تنكسر كلمة بين سطرين
+        var placed: [Unit] = []
+        var row = 0
+        var x: CGFloat = rtl ? width : 0
+        var charPos = 0
+        var i = 0
+        while i < rawUnits.count {
+            // اجمع الكلمة التالية (وحدات حتى مسافة) لقياس التفافها
+            var j = i
+            var wordW: CGFloat = 0
+            while j < rawUnits.count && rawUnits[j] != " " {
+                wordW += w(rawUnits[j]); j += 1
+            }
+            let atStart = rtl ? x == width : x == 0
+            if j > i && !atStart && ((rtl && x - wordW < 0) || (!rtl && x + wordW > width)) {
+                row += 1
+                x = rtl ? width : 0
+                if rawUnits[i] == " " { i += 1; charPos += 1; continue }
+            }
+            let unit = rawUnits[i]
+            let uw = w(unit)
+            let cx = rtl ? x - uw / 2 : x + uw / 2
+            placed.append(Unit(text: unit,
+                center: CGPoint(x: cx, y: CGFloat(row) * lineH + fontSize * 0.62),
+                charStart: charPos, charCount: unit.count))
+            charPos += unit.count
+            x += rtl ? -uw : uw
+            i += 1
+        }
+        units = placed
+        charCount = text.count
+        height = CGFloat(row + 1) * lineH + 6
     }
 }
