@@ -89,9 +89,7 @@ final class Player: ObservableObject {
             let candidates = await searchYouTube(track)
             guard token == self.playToken, self.current == track else { return }
             if candidates.isEmpty {
-                self.loadingFull = false
-                self.fullError = "ما لقينا نسخة كاملة مطابقة، معاينة ٣٠ ثانية"
-                self.playPreview(track)
+                await self.trySaavn(token: token, track: track)
                 return
             }
             self.candidates = candidates
@@ -105,9 +103,7 @@ final class Player: ObservableObject {
 
     private func tryCandidate(token: Int, track: Track) {
         guard candidateIndex < candidates.count else {
-            isFull = false; loadingFull = false
-            fullError = "ما لقينا نسخة كاملة، معاينة ٣٠ ثانية"
-            playPreview(track)
+            Task { await self.trySaavn(token: token, track: track) }
             return
         }
         let match = candidates[candidateIndex]
@@ -121,6 +117,18 @@ final class Player: ObservableObject {
                 return
             }
             self.playStream(audio, track: track, duration: match.duration)
+        }
+    }
+
+    private func trySaavn(token: Int, track: Track) async {
+        let audio = await fetchSaavnURL(track)
+        guard token == playToken, current == track else { return }
+        if let audio {
+            playStream(audio, track: track, duration: track.duration)
+        } else {
+            isFull = false; loadingFull = false
+            fullError = "ما لقينا نسخة كاملة، معاينة ٣٠ ثانية"
+            playPreview(track)
         }
     }
 
