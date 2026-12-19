@@ -103,3 +103,25 @@ func fetchAudioURL(videoId: String) async -> URL? {
     }
     return nil
 }
+
+// مصدر بديل للأغنية الكاملة: JioSaavn عبر واجهة بحث عامة، رابط m4a مباشر.
+func fetchSaavnURL(_ track: Track) async -> URL? {
+    var comps = URLComponents(string: "https://jiosaavn-api-privatecvc2.vercel.app/search/songs")!
+    comps.queryItems = [.init(name: "query", value: "\(track.artistName) \(track.trackName)")]
+    guard let url = comps.url,
+          let (data, _) = try? await URLSession.shared.data(from: url),
+          let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let d = root["data"] as? [String: Any],
+          let results = d["results"] as? [[String: Any]] else { return nil }
+    let scored = results.compactMap { r -> (Double, String)? in
+        guard let name = r["name"] as? String,
+              let links = r["downloadUrl"] as? [[String: Any]],
+              let best = links.last, let link = best["link"] as? String else { return nil }
+        let dur = Double(r["duration"] as? String ?? "") ?? 0
+        var score = abs(dur - track.duration)
+        if !name.lowercased().contains(track.trackName.lowercased().prefix(12)) { score += 60 }
+        return (score, link)
+    }.sorted { $0.0 < $1.0 }
+    guard let first = scored.first, first.0 <= 75 else { return nil }
+    return URL(string: first.1)
+}
