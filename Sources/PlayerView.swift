@@ -29,30 +29,48 @@ struct PlayerView: View {
 
     var body: some View {
         GeometryReader { geo in
+            // الحجم الكامل شامل مناطق الأمان: الخلفية تملأ الشاشة لحوافها
+            // فلا تطلع حافة مستطيل داخل الشاشة (مشكلة build-75)
+            let insets = geo.safeAreaInsets
+            let full = CGSize(width: geo.size.width + insets.leading + insets.trailing,
+                              height: geo.size.height + insets.top + insets.bottom)
             ZStack {
                 // خلفية Octave: صورة البوستر نفسها مكبرة وضبابية بقوة وتتنفس
                 // ببطء (انجراف ألوان مع الوقت) — لا لون سادة ولا ضبابية ثابتة،
-                // واللون المستخرج تحتها قاعدة فقط أثناء التحميل وحول الحواف
+                // واللون المستخرج تحتها قاعدة فقط أثناء التحميل
                 LinearGradient(colors: [dominant, dominantBottom],
                                startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
+                .frame(width: full.width, height: full.height)
+                .offset(x: (insets.trailing - insets.leading) / 2,
+                        y: (insets.bottom - insets.top) / 2)
                 .animation(.easeInOut(duration: 0.8), value: dominant)
-                ArtworkBackdrop(url: player.current?.artwork, size: geo.size)
-                    .ignoresSafeArea()
+                ArtworkBackdrop(url: player.current?.artwork, size: full)
+                    .offset(x: (insets.trailing - insets.leading) / 2,
+                            y: (insets.bottom - insets.top) / 2)
 
                 if geo.size.width > geo.size.height {
-                    HStack(spacing: 32) {
-                        controls(width: geo.size.width * 0.42)
+                    // البوستر محدود بالارتفاع أيضًا: عمود التحكم لا يفيض فوق
+                    // الشاشة أثناء صعود المشغّل (كان البوستر يطلع ضخمًا فوق
+                    // الرئيسية والنصوص بأماكن غلط)
+                    let art = min(geo.size.width * 0.40, geo.size.height * 0.54)
+                    HStack(alignment: .center, spacing: 32) {
+                        controls(width: art)
                         rightPane
-                    }.padding(32)
+                    }
+                    .padding(.horizontal, 32).padding(.vertical, 24)
+                    .frame(width: geo.size.width, height: geo.size.height)
                 } else {
                     VStack(spacing: 8) {
-                        controls(width: min(geo.size.width * 0.58, 430))
+                        controls(width: min(geo.size.width * 0.58, 430,
+                                            geo.size.height * 0.42))
                         rightPane
                     }.padding()
                 }
             }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
         }
+        .background(dominant.ignoresSafeArea())
         .foregroundStyle(.white)
         .task(id: player.current?.artwork) { await loadDominant() }
         .overlay(alignment: .topLeading) {
@@ -142,6 +160,7 @@ CachedImage(url: player.current?.artwork)
     }
 
     var lyricsPane: some View {
+        GeometryReader { pane in
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 30) {
@@ -167,7 +186,10 @@ CachedImage(url: player.current?.artwork)
                             .onTapGesture { player.seek(line.time) }
                     }
                 }
-                .padding(.vertical, 120).frame(maxWidth: .infinity, alignment: .leading)
+                // حشوة نصف الشاشة تقريبًا: السطر النشط يتمركز دائمًا ولا
+                // ينقصّ عند حافة الشاشة قرب نهاية الأغنية
+                .padding(.vertical, max(pane.size.height * 0.42, 120))
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .onAppear {
                 lyricsEntered = false
@@ -183,6 +205,7 @@ CachedImage(url: player.current?.artwork)
                     proxy.scrollTo(v, anchor: .center)
                 }
             }
+        }
         }
     }
 
@@ -514,7 +537,7 @@ struct ArtworkBackdrop: View {
                     layer(current, t: t, seed: 1).opacity(fade)
                 }
             }
-            .frame(width: size.width + 80, height: size.height + 200)
+            .frame(width: size.width, height: size.height)
             .clipped()
         }
         .task(id: url) { await load() }
@@ -528,15 +551,18 @@ struct ArtworkBackdrop: View {
         let dx2 = cos(t / 29 * 2 * .pi + seed) * size.width * 0.04
         let dy2 = sin(t / 19 * 2 * .pi + seed * 3) * size.height * 0.045
         let breathe = 1.72 + 0.13 * sin(t / 19 * 2 * .pi + seed)
+        // إطار الصورة أكبر من الشاشة بهامش واسع: تلاشي حواف الضبابية يقع
+        // خارج الشاشة فلا تظهر حافة مستطيل الخلفية داخلها
+        let over = CGSize(width: size.width + 360, height: size.height + 360)
         return ZStack {
             Image(uiImage: img).resizable().scaledToFill()
-                .frame(width: size.width, height: size.height)
+                .frame(width: over.width, height: over.height)
                 .scaleEffect(breathe)
                 .offset(x: dx, y: dy)
                 .blur(radius: 55)
                 .saturation(1.22)
             Image(uiImage: img).resizable().scaledToFill()
-                .frame(width: size.width, height: size.height)
+                .frame(width: over.width, height: over.height)
                 .scaleEffect(breathe * 1.18)
                 .rotationEffect(.degrees(180))
                 .offset(x: dx2, y: dy2)
