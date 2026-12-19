@@ -36,6 +36,7 @@ final class Player: ObservableObject {
     var time: Double { get { clock.time } set { clock.time = newValue } }
     var duration: Double { get { clock.duration } set { clock.duration = newValue } }
     @Published var current: Track?
+    @Published var heroArtwork: String?
     @Published var queue: [Track] = []
     @Published var isPlaying = false
     @Published var lyrics: [LyricLine] = []
@@ -55,23 +56,6 @@ final class Player: ObservableObject {
 
     init() {
         load(); setupAudio()
-        YTEngine.shared.onTime = { [weak self] t, d in
-            guard let self, self.isFull else { return }
-            self.time = t; self.duration = d
-        }
-        YTEngine.shared.onEnded = { [weak self] in
-            guard let self, self.isFull else { return }
-            self.next(auto: true)
-        }
-        YTEngine.shared.onError = { [weak self] in
-            guard let self, self.isFull, let c = self.current else { return }
-            self.candidateIndex += 1
-            self.tryCandidate(token: self.playToken, track: c)
-        }
-        YTEngine.shared.onPlaying = { [weak self] in
-            guard let self, self.isFull else { return }
-            self.isPlaying = true; self.loadingFull = false; self.fullError = nil; YTEngine.shared.setVolume(self.volume)
-        }
     }
 
     func setupAudio() {
@@ -79,9 +63,9 @@ final class Player: ObservableObject {
         try? AVAudioSession.sharedInstance().setActive(true)
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, !self.isFull else { return }
+                guard let self else { return }
                 self.time = self.av.currentTime().seconds.isFinite ? self.av.currentTime().seconds : 0
-                if let d = self.av.currentItem?.duration.seconds, d.isFinite, d > 0, d < 120 { self.duration = d }
+                if let d = self.av.currentItem?.duration.seconds, d.isFinite, d > 0 { self.duration = d }
             }
         }
     }
@@ -122,23 +106,38 @@ final class Player: ObservableObject {
     private func tryCandidate(token: Int, track: Track) {
         guard candidateIndex < candidates.count else {
             isFull = false; loadingFull = false
-            fullError = "كل النسخ الكاملة مقفلة التضمين، معاينة ٣٠ ثانية"
+            fullError = "ما لقينا نسخة كاملة، معاينة ٣٠ ثانية"
             playPreview(track)
             return
         }
         let match = candidates[candidateIndex]
-        av.pause()
-        isFull = true; loadingFull = true; time = 0
-        duration = match.duration
-        YTEngine.shared.load(videoId: match.videoId)
-        YTEngine.shared.setVolume(volume)
-        isPlaying = true
+        loadingFull = true
         Task {
-            try? await Task.sleep(nanoseconds: 5_000_000_000)
-            guard token == self.playToken, self.isFull, self.loadingFull else { return }
-            self.candidateIndex += 1
-            self.tryCandidate(token: token, track: track)
+            let audio = await fetchAudioURL(videoId: match.videoId)
+            guard token == self.playToken, self.current == track else { return }
+            guard let audio else {
+                self.candidateIndex += 1
+                self.tryCandidate(token: token, track: track)
+                return
+            }
+            self.playStream(audio, track: track, duration: match.duration)
         }
+    }
+
+    private func playStream(_ url: URL, track: Track, duration: Double) {
+        let item = AVPlayerItem(url: url)
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.next(auto: true) }
+        }
+        av.replaceCurrentItem(with: item)
+        av.volume = volume
+        isFull = true; loadingFull = false; fullError = nil
+        self.duration = duration > 0 ? duration : track.duration
+        time = 0
+        av.play(); isPlaying = true
+        updateNowPlaying()
     }
 
     func playPreview(_ track: Track) {
@@ -148,7 +147,7 @@ final class Player: ObservableObject {
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                guard let self, !self.isFull else { return }
+                guard let self else { return }
                 self.next(auto: true)
             }
         }
@@ -159,17 +158,13 @@ final class Player: ObservableObject {
     }
 
     func toggle() {
-        if isFull {
-            if isPlaying { YTEngine.shared.pause() } else { YTEngine.shared.play() }
-        } else {
-            if isPlaying { av.pause() } else { av.play() }
-        }
+        if isPlaying { av.pause() } else { av.play() }
         isPlaying.toggle()
     }
+    func setVolume(_ v: Float) { volume = v; av.volume = v }
 
     func seek(_ t: Double) {
-        if isFull { YTEngine.shared.seek(t) }
-        else { av.seek(to: CMTime(seconds: t, preferredTimescale: 600)) }
+        av.seek(to: CMTime(seconds: t, preferredTimescale: 600))
         time = t
     }
 
@@ -179,7 +174,7 @@ final class Player: ObservableObject {
             advancing = true
         }
         guard let c = current, let i = queue.firstIndex(of: c) else { advancing = false; return }
-        if auto && repeatMode == 2 { seek(0); if isFull { YTEngine.shared.play() } else { av.play() }; isPlaying = true; return }
+        if auto && repeatMode == 2 { seek(0); av.play(); isPlaying = true; return }
         var n = i + 1
         if shuffle { n = Int.random(in: 0..<max(queue.count, 1)) }
         if n >= queue.count { if repeatMode == 1 { n = 0 } else { isPlaying = false; return } }
