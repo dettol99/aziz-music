@@ -10,21 +10,22 @@ struct YTMatch {
 // Search YouTube via the public Innertube endpoint (no API key) and pick
 // the video whose duration best matches the track.
 func searchYouTube(_ track: Track) async -> [YTMatch] {
-    var out: [YTMatch] = []
-    for query in ["\(track.artistName) \(track.trackName) official audio",
-                  "\(track.artistName) \(track.trackName) audio",
-                  "\(track.artistName) \(track.trackName)"] {
-        for m in await searchOnce(query, track: track) where !out.contains(where: { $0.videoId == m.videoId }) {
-            out.append(m)
+    // بحثان بالتوازي بدل ثلاثة بالتتابع
+    let queries = ["\(track.artistName) \(track.trackName) official audio",
+                   "\(track.artistName) \(track.trackName)"]
+    return await withTaskGroup(of: [YTMatch].self) { group in
+        for q in queries { group.addTask { await searchOnce(q, track: track) } }
+        var out: [YTMatch] = []
+        for await batch in group {
+            for m in batch where !out.contains(where: { $0.videoId == m.videoId }) { out.append(m) }
         }
-        if out.count >= 6 { break }
+        return Array(out.prefix(6))
     }
-    return Array(out.prefix(6))
 }
 
 private func searchOnce(_ query: String, track: Track) async -> [YTMatch] {
     guard let url = URL(string: "https://www.youtube.com/youtubei/v1/search?prettyPrint=false") else { return [] }
-    var req = URLRequest(url: url)
+    var req = URLRequest(url: url, timeoutInterval: 5)
     req.httpMethod = "POST"
     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
     let body: [String: Any] = [
@@ -77,30 +78,38 @@ func fetchAudioURL(videoId: String) async -> URL? {
         ("ANDROID_VR", "1.65.10", "28", ["deviceMake": "Oculus", "deviceModel": "Quest 3",
                                           "osName": "Android", "osVersion": "12L", "androidSdkVersion": 32])
     ]
-    for (name, version, cid, extra) in clients {
-        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else { continue }
-        var client: [String: Any] = ["clientName": name, "clientVersion": version, "hl": "en", "gl": "US"]
-        for (k, v) in extra { client[k] = v }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue(cid, forHTTPHeaderField: "X-YouTube-Client-Name")
-        req.setValue(version, forHTTPHeaderField: "X-YouTube-Client-Version")
-        req.setValue("com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-                     forHTTPHeaderField: "User-Agent")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: [
-            "context": ["client": client], "videoId": videoId])
-        guard let (data, _) = try? await URLSession.shared.data(for: req),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let sd = root["streamingData"] as? [String: Any],
-              let formats = sd["adaptiveFormats"] as? [[String: Any]] else { continue }
-        let audio = formats.filter {
-            ($0["mimeType"] as? String)?.hasPrefix("audio/mp4") == true && $0["url"] is String
-        }.sorted { ($0["bitrate"] as? Int ?? 0) > ($1["bitrate"] as? Int ?? 0) }
-        if let best = audio.first, let s = best["url"] as? String, let u = URL(string: s) {
-            return u
-        }
+    // العميلان بالتوازي، أول رابط يرجع يفوز
+    return await withTaskGroup(of: URL?.self) { group in
+        for c in clients { group.addTask { await fetchAudioURL(videoId: videoId, client: c) } }
+        for await u in group { if let u { group.cancelAll(); return u } }
+        return nil
     }
+}
+
+private func fetchAudioURL(videoId: String,
+                           client c: (String, String, String, [String: Any])) async -> URL? {
+    let (name, version, cid, extra) = c
+    guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else { return nil }
+    var client: [String: Any] = ["clientName": name, "clientVersion": version, "hl": "en", "gl": "US"]
+    for (k, v) in extra { client[k] = v }
+    var req = URLRequest(url: url, timeoutInterval: 5)
+    req.httpMethod = "POST"
+    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    req.setValue(cid, forHTTPHeaderField: "X-YouTube-Client-Name")
+    req.setValue(version, forHTTPHeaderField: "X-YouTube-Client-Version")
+    req.setValue("com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+                 forHTTPHeaderField: "User-Agent")
+    req.httpBody = try? JSONSerialization.data(withJSONObject: [
+        "context": ["client": client], "videoId": videoId])
+    guard let (data, _) = try? await URLSession.shared.data(for: req),
+          let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          (root["playabilityStatus"] as? [String: Any])?["status"] as? String == "OK",
+          let sd = root["streamingData"] as? [String: Any],
+          let formats = sd["adaptiveFormats"] as? [[String: Any]] else { return nil }
+    let audio = formats.filter {
+        ($0["mimeType"] as? String)?.hasPrefix("audio/mp4") == true && $0["url"] is String
+    }.sorted { ($0["bitrate"] as? Int ?? 0) > ($1["bitrate"] as? Int ?? 0) }
+    if let best = audio.first, let s = best["url"] as? String { return URL(string: s) }
     return nil
 }
 
@@ -109,7 +118,7 @@ func fetchSaavnURL(_ track: Track) async -> URL? {
     var comps = URLComponents(string: "https://jiosaavn-api-privatecvc2.vercel.app/search/songs")!
     comps.queryItems = [.init(name: "query", value: "\(track.artistName) \(track.trackName)")]
     guard let url = comps.url,
-          let (data, _) = try? await URLSession.shared.data(from: url),
+          let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 5)),
           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let d = root["data"] as? [String: Any],
           let results = d["results"] as? [[String: Any]] else { return nil }
