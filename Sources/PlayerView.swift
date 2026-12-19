@@ -67,7 +67,7 @@ struct PlayerView: View {
                 .tint(.white)
                 HStack {
                     Text(fmt(player.time)).font(.system(size: 11))
-                    Spacer(); Text("معاينة").font(.system(size: 11)).opacity(0.8); Spacer()
+                    Spacer(); Text(player.loadingFull ? "جارٍ جلب الكاملة…" : (player.isFull ? "كاملة · YouTube" : "معاينة ٣٠ ثانية")).font(.system(size: 11)).opacity(0.8); Spacer()
                     Text("-" + fmt(max(player.duration - player.time, 0))).font(.system(size: 11))
                 }
             }.frame(width: width)
@@ -87,7 +87,7 @@ struct PlayerView: View {
             HStack(spacing: 8) {
                 Image(systemName: "speaker.fill").font(.system(size: 12))
                 Slider(value: Binding(get: { Double(player.volume) },
-                                      set: { player.volume = Float($0) }), in: 0...1)
+                                      set: { player.volume = Float($0); YTEngine.shared.setVolume(Float($0)) }), in: 0...1)
                 .tint(.white)
                 Image(systemName: "speaker.wave.3.fill").font(.system(size: 12))
             }.frame(width: width)
