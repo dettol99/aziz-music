@@ -6,6 +6,7 @@ struct PlayerView: View {
     var onClose: () -> Void = {}
     @State var mode = 0 // 0 lyrics, 1 queue
     @AppStorage("lyricsSize") var lyricsSize = 36.0
+    @State var dominant = Color(red: 0.25, green: 0.12, blue: 0.2)
 
     var activeIndex: Int {
         var idx = 0
@@ -16,15 +17,12 @@ struct PlayerView: View {
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                LinearGradient(colors: [Color(red: 0.16, green: 0.08, blue: 0.22),
-                                        Color(red: 0.10, green: 0.10, blue: 0.28),
-                                        Color(red: 0.22, green: 0.10, blue: 0.16)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                // خلفية متناسقة مع البوستر: لون مستخرج من الغلاف يملأ الشاشة
+                LinearGradient(colors: [dominant.opacity(0.95), dominant.opacity(0.72),
+                                        Color.black.opacity(0.88)],
+                               startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
-                Circle().fill(.purple.opacity(0.35)).frame(width: 520).blur(radius: 160)
-                    .offset(x: -geo.size.width * 0.32, y: -geo.size.height * 0.32)
-                Circle().fill(.pink.opacity(0.28)).frame(width: 460).blur(radius: 160)
-                    .offset(x: geo.size.width * 0.36, y: geo.size.height * 0.34)
+                .animation(.easeInOut(duration: 0.8), value: dominant)
 
                 if geo.size.width > geo.size.height {
                     HStack(spacing: 32) {
@@ -40,6 +38,7 @@ struct PlayerView: View {
             }
         }
         .foregroundStyle(.white)
+        .task(id: player.current?.artwork) { await loadDominant() }
         .overlay(alignment: .topLeading) {
             Button { onClose() } label: {
                 Image(systemName: "chevron.down").font(.headline)
@@ -54,6 +53,8 @@ CachedImage(url: player.current?.artwork)
             .frame(width: width, height: width)
             .clipShape(RoundedRectangle(cornerRadius: 14))
             .shadow(radius: 20)
+            .scaleEffect(player.isPlaying ? 1 : 0.94)
+            .animation(.spring(response: 0.5, dampingFraction: 0.8), value: player.isPlaying)
 
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -75,7 +76,7 @@ CachedImage(url: player.current?.artwork)
                 .tint(.white)
                 HStack {
                     Text(fmt(clock.time)).font(.system(size: 11))
-                    Spacer(); Text(player.loadingFull ? "جارٍ جلب الكاملة…" : (player.isFull ? "كاملة · YouTube" : (player.fullError ?? "معاينة ٣٠ ثانية"))).font(.system(size: 11)).opacity(0.8); Spacer()
+                    Spacer(); Text(player.loadingFull ? "جارٍ جلب الكاملة…" : (player.isFull ? "كاملة" : (player.fullError ?? "معاينة ٣٠ ثانية"))).font(.system(size: 11)).opacity(0.8); Spacer()
                     Text("-" + fmt(max(clock.duration - clock.time, 0))).font(.system(size: 11))
                 }
             }.frame(width: width)
@@ -95,7 +96,7 @@ CachedImage(url: player.current?.artwork)
             HStack(spacing: 8) {
                 Image(systemName: "speaker.fill").font(.system(size: 12))
                 Slider(value: Binding(get: { Double(player.volume) },
-                                      set: { player.volume = Float($0); YTEngine.shared.setVolume(Float($0)) }), in: 0...1)
+                                      set: { player.setVolume(Float($0)) }), in: 0...1)
                 .tint(.white)
                 Image(systemName: "speaker.wave.3.fill").font(.system(size: 12))
             }.frame(width: width)
@@ -104,11 +105,6 @@ CachedImage(url: player.current?.artwork)
                 modeButton(icon: "quote.bubble", tag: 0)
                 modeButton(icon: "headphones", tag: 2)
                 modeButton(icon: "list.bullet", tag: 1)
-            }
-            if player.isFull || player.loadingFull {
-                YTView().frame(width: 200, height: 112)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.3), lineWidth: 1))
             }
         }
     }
@@ -230,6 +226,26 @@ CachedImage(url: t.artwork)
             } label: { Label("Playback Speed", systemImage: "gauge.with.dots.needle.33percent") }
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 20)).padding(6)
+        }
+    }
+
+    func loadDominant() async {
+        guard let art = player.current?.artwork, let u = URL(string: art) else { return }
+        let img: UIImage?
+        if let hit = ImageCache.shared.object(forKey: art as NSString) { img = hit }
+        else if let (data, _) = try? await URLSession.shared.data(from: u) { img = UIImage(data: data) }
+        else { img = nil }
+        guard let img, let cg = img.cgImage else { return }
+        let ctx = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                            space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        ctx?.draw(cg, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard let buf = ctx?.data else { return }
+        let px = buf.bindMemory(to: UInt8.self, capacity: 4)
+        withAnimation(.easeInOut(duration: 0.8)) {
+            dominant = Color(red: Double(px[0]) / 255 * 0.72,
+                             green: Double(px[1]) / 255 * 0.72,
+                             blue: Double(px[2]) / 255 * 0.72)
         }
     }
 
