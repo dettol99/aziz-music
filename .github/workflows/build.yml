@@ -70,11 +70,10 @@ jobs:
           sleep 10
           xcrun simctl io "$UDID" screenshot screenshots/player-early.png
           sleep 14
-          xcrun simctl io "$UDID" screenshot screenshots/player-seq1.png
-          sleep 1
-          xcrun simctl io "$UDID" screenshot screenshots/player-seq2.png
-          sleep 1
-          xcrun simctl io "$UDID" screenshot screenshots/player-seq3.png
+          for n in 1 2 3 4 5 6; do
+            xcrun simctl io "$UDID" screenshot "screenshots/player-seq$n.png"
+            sleep 0.4
+          done
           sleep 9
           xcrun simctl io "$UDID" screenshot screenshots/player.png
           ls -lh screenshots
