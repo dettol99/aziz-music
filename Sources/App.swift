@@ -34,6 +34,12 @@ struct ContentView: View {
                 LibraryView().tabItem { Label("مكتبتي", systemImage: "music.note.list") }.tag(2)
             }
             .tint(.white)
+            YTView()
+                .frame(width: player.isFull ? 160 : 1, height: player.isFull ? 90 : 1)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .opacity(player.isFull ? 1 : 0.01)
+                .padding(.leading, 12).padding(.bottom, 140)
+                .frame(maxWidth: .infinity, alignment: .leading)
             if player.current != nil {
                 MiniPlayer { showPlayer = true }
                     .padding(.horizontal, 12).padding(.bottom, 64)
@@ -188,8 +194,8 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("حجم الكلمات: \(Int(lyricsSize))")
                     Slider(value: $lyricsSize, in: 24...48)
-                    Picker("الجودة", selection: $quality) {
-                        Text("عالية").tag("عالية"); Text("متوسطة").tag("متوسطة")
+                    Picker("التشغيل", selection: $quality) {
+                        Text("الكاملة أولًا").tag("عالية"); Text("معاينة فقط").tag("معاينة فقط")
                     }.pickerStyle(.segmented)
                 }
                 .padding()
