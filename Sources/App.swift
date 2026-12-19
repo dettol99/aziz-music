@@ -47,7 +47,7 @@ struct GlassBackground: View {
             Circle().fill(.yellow.opacity(0.75)).frame(width: 560).blur(radius: 130).offset(x: -320, y: -340)
             Circle().fill(.cyan.opacity(0.75)).frame(width: 560).blur(radius: 130).offset(x: 380, y: 400)
             Circle().fill(.pink.opacity(0.8)).frame(width: 480).blur(radius: 120).offset(x: 300, y: -280)
-            if let art = player.current?.artwork {
+            if let art = player.heroArtwork {
                 CachedImage(url: art).frame(maxWidth: .infinity, maxHeight: .infinity)
                     .clipped().blur(radius: 90).saturation(2.0).opacity(0.75)
             }
@@ -89,21 +89,16 @@ struct ContentView: View {
                     detail.frame(width: geo.size.width - 262, height: geo.size.height)
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
-                if !showPlayer, player.isFull || player.loadingFull {
-                    YTView().frame(width: 160, height: 90)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .position(x: 262 + 96, y: geo.size.height - 150)
-                }
                 if player.current != nil, !showPlayer {
                     MiniPlayer { showPlayer = true }
                         .frame(width: geo.size.width - 262 - 32)
-                        .position(x: 262 + (geo.size.width - 262) / 2, y: geo.size.height - 48)
+                        .position(x: 262 + (geo.size.width - 262) / 2, y: geo.size.height - 38)
                 }
                 if showPlayer {
                     PlayerView(clock: player.clock) { showPlayer = false }
                         .environmentObject(player)
                         .frame(width: geo.size.width, height: geo.size.height)
-                        .transition(.move(edge: .bottom))
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
@@ -114,7 +109,7 @@ struct ContentView: View {
         .tint(.white)
         .environment(\.layoutDirection, .leftToRight)
         .onReceive(NotificationCenter.default.publisher(for: .openPlayer)) { _ in
-            withAnimation(.easeInOut(duration: 0.3)) { showPlayer = true }
+            withAnimation(.spring(response: 0.55, dampingFraction: 0.86)) { showPlayer = true }
         }
         .task {
             let args = ProcessInfo.processInfo.arguments
@@ -328,7 +323,7 @@ struct HomeView: View {
         }
         .scrollContentBackground(.hidden)
         .task {
-            if hits.isEmpty { hits = await searchTracks("top hits 2026") }
+            if hits.isEmpty { hits = await searchTracks("top hits 2026"); if player.heroArtwork == nil { player.heroArtwork = hits.first?.artwork } }
             if arabic.isEmpty { arabic = await searchTracks("Arabic pop hits") }
             if fresh.isEmpty { fresh = await searchTracks("new pop releases") }
         }
