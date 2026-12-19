@@ -5,6 +5,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+concurrency:
+  group: build
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: macos-26
@@ -77,19 +80,19 @@ jobs:
           sleep 9
           xcrun simctl io "$UDID" screenshot screenshots/player.png
           xcrun simctl terminate "$UDID" com.aziz.music || true
-          xcrun simctl launch "$UDID" com.aziz.music -demoLight
+          xcrun simctl launch "$UDID" com.aziz.music -demoLight -demoLandscape
           sleep 16
           xcrun simctl io "$UDID" screenshot screenshots/player-light.png
           sleep 7
           xcrun simctl io "$UDID" screenshot screenshots/player-light-t7.png
           xcrun simctl terminate "$UDID" com.aziz.music || true
-          xcrun simctl launch "$UDID" com.aziz.music -demoDark
+          xcrun simctl launch "$UDID" com.aziz.music -demoDark -demoLandscape
           sleep 16
           xcrun simctl io "$UDID" screenshot screenshots/player-dark.png
           sleep 7
           xcrun simctl io "$UDID" screenshot screenshots/player-dark-t7.png
           xcrun simctl terminate "$UDID" com.aziz.music || true
-          xcrun simctl launch "$UDID" com.aziz.music -demoAdele
+          xcrun simctl launch "$UDID" com.aziz.music -demoAdele -demoLandscape
           sleep 20
           xcrun simctl io "$UDID" screenshot screenshots/player-adele.png
           ls -lh screenshots
