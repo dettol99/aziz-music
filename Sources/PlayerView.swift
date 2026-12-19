@@ -8,10 +8,20 @@ struct PlayerView: View {
     @AppStorage("lyricsSize") var lyricsSize = 36.0
     @State var dominant = Color(red: 0.25, green: 0.12, blue: 0.2)
 
+    // تقديم الكلمات ٠٫٤ ثانية لتعويض زمن عرض البث حتى تركب مع الصوت
+    var lyricTime: Double { clock.time + 0.4 }
     var activeIndex: Int {
         var idx = 0
-        for (i, l) in player.lyrics.enumerated() where l.time <= clock.time { idx = i }
+        for (i, l) in player.lyrics.enumerated() where l.time <= lyricTime { idx = i }
         return idx
+    }
+
+    var statusText: String {
+        if player.loadingFull { return "جارٍ جلب الكاملة…" }
+        if ProcessInfo.processInfo.arguments.contains("-demoPlayer"), let ms = player.lastStartMs {
+            return "كاملة · بدأت في \(ms)ms"
+        }
+        return player.isFull ? "كاملة" : (player.fullError ?? "معاينة ٣٠ ثانية")
     }
 
     var body: some View {
@@ -77,7 +87,7 @@ CachedImage(url: player.current?.artwork)
                 .tint(.white)
                 HStack {
                     Text(fmt(clock.time)).font(.system(size: 11))
-                    Spacer(); Text(player.loadingFull ? "جارٍ جلب الكاملة…" : (player.isFull ? "كاملة" : (player.fullError ?? "معاينة ٣٠ ثانية"))).font(.system(size: 11)).opacity(0.8); Spacer()
+                    Spacer(); Text(statusText).font(.system(size: 11)).opacity(0.8); Spacer()
                     Text("-" + fmt(max(clock.duration - clock.time, 0))).font(.system(size: 11))
                 }
             }.frame(width: width)
@@ -143,7 +153,7 @@ CachedImage(url: player.current?.artwork)
                 .padding(.vertical, 120).frame(maxWidth: .infinity, alignment: .leading)
             }
             .onChange(of: activeIndex) { _, v in
-                withAnimation(.easeInOut(duration: 0.4)) { proxy.scrollTo(v, anchor: .center) }
+                withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(v, anchor: .center) }
             }
         }
     }
@@ -152,7 +162,7 @@ CachedImage(url: player.current?.artwork)
         let active = index == activeIndex
         let distance = abs(index - activeIndex)
         let nextTime = index + 1 < player.lyrics.count ? player.lyrics[index + 1].time : line.time + 4
-        let progress = active ? min(max((clock.time - line.time) / max(nextTime - line.time, 0.1), 0), 1) : 0
+        let progress = active ? min(max((lyricTime - line.time) / max(nextTime - line.time, 0.1), 0), 1) : 0
         let words = line.text.split(separator: " ").map(String.init)
         let lit = Int(progress * Double(words.count))
         var attr = AttributedString()
@@ -169,7 +179,7 @@ CachedImage(url: player.current?.artwork)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .blur(radius: active ? 0 : min(Double(distance) * 1.1, 3.5))
-            .animation(.easeInOut(duration: 0.25), value: activeIndex)
+            .animation(.easeInOut(duration: 0.15), value: activeIndex)
     }
 
     var queuePane: some View {
