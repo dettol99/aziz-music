@@ -53,8 +53,10 @@ final class Player: ObservableObject {
     private var playToken = 0
     private var loadTask: Task<Void, Never>?
     private var lyricsTask: Task<Void, Never>?
-    private var alternate: (URL, Double)?
-    private var resolvedCache: [Int: (URL, Double, Date)] = [:]
+    private var streamChain: [(URL, Double)] = []
+    private var reResolveUsed = false
+    private var streamAttempt = 0
+    private var handledAttempt = 0
     private var advancing = false
     private var endObserver: NSObjectProtocol?
 
@@ -82,7 +84,7 @@ final class Player: ObservableObject {
         let token = playToken
         loadTask?.cancel(); lyricsTask?.cancel()
         isFull = false; loadingFull = true; time = 0; fullError = nil; advancing = false
-        alternate = nil
+        streamChain = []; reResolveUsed = false
         av.pause(); av.replaceCurrentItem(with: nil)
         duration = track.duration > 0 ? track.duration : 30
         lyricsTask = Task { await fetchLyrics(track) }
@@ -92,52 +94,60 @@ final class Player: ObservableObject {
             playPreview(track)
             return
         }
-        if let hit = resolvedCache[track.trackId], Date().timeIntervalSince(hit.2) < 7200 {
-            playStream(hit.0, track: track, duration: hit.1, token: token)
-            return
-        }
+        // لا تخزين لروابط googlevideo: إعادة الحل رخيصة والرابط المخزن قد يموت
         loadTask = Task { await self.resolveAndPlay(track, token: token) }
     }
 
-    // مصدران بالتوازي (Saavn سريع CDN + يوتيوب) بمهلة قصوى ٨ ثوانٍ؛
-    // أول رابط يفوز والثاني يبقى بديلًا إن علّق البث، والمعاينة آخر حل بدل الوقوف عند 0:00
+    // يوتيوب (VISIONOS+HLS) وSaavn بالتوازي بمهلة قصوى ٨ ثوانٍ؛
+    // التفضيل: HLS ثم رابط الصوت المباشر ثم Saavn ثم المعاينة أخيرًا بشارة واضحة.
     private func resolveAndPlay(_ track: Track, token: Int) async {
-        struct Resolved { let url: URL?; let dur: Double; let timeout: Bool; var tick = false }
+        struct Resolved { let chain: [(URL, Double)]; let isYouTube: Bool; let timeout: Bool; var tick = false }
         let results: [Resolved] = await withTaskGroup(of: Resolved.self) { group in
             group.addTask {
-                if let u = await fetchSaavnURL(track) { return Resolved(url: u, dur: track.duration, timeout: false) }
-                return Resolved(url: nil, dur: 0, timeout: false)
+                if let u = await fetchSaavnURL(track) {
+                    return Resolved(chain: [(u, track.duration)], isYouTube: false, timeout: false)
+                }
+                return Resolved(chain: [], isYouTube: false, timeout: false)
             }
             group.addTask {
                 let cands = await searchYouTube(track)
                 let top = Array(cands.prefix(3))
-                let found: (URL, Double)? = await withTaskGroup(of: (URL, Double)?.self) { inner in
-                    for c in top {
+                let found: [(Int, YouTubeStream, Double)] = await withTaskGroup(
+                    of: (Int, YouTubeStream, Double)?.self) { inner in
+                    for (i, c) in top.enumerated() {
                         inner.addTask {
-                            if let u = await fetchAudioURL(videoId: c.videoId) { return (u, c.duration) }
+                            if let st = await fetchYouTubeStream(videoId: c.videoId) {
+                                return (i, st, c.duration)
+                            }
                             return nil
                         }
                     }
-                    for await r in inner { if let r { inner.cancelAll(); return r } }
-                    return nil
+                    var out: [(Int, YouTubeStream, Double)] = []
+                    for await r in inner { if let r { out.append(r) } }
+                    return out.sorted { $0.0 < $1.0 }
                 }
-                if let found { return Resolved(url: found.0, dur: found.1, timeout: false) }
-                return Resolved(url: nil, dur: 0, timeout: false)
+                if let best = found.first {
+                    var chain: [(URL, Double)] = []
+                    if let hls = best.1.hls { chain.append((hls, best.2)) }
+                    if let audio = best.1.audio { chain.append((audio, best.2)) }
+                    return Resolved(chain: chain, isYouTube: true, timeout: false)
+                }
+                return Resolved(chain: [], isYouTube: true, timeout: false)
             }
             group.addTask {
                 try? await Task.sleep(nanoseconds: 8_000_000_000)
-                return Resolved(url: nil, dur: 0, timeout: true)
+                return Resolved(chain: [], isYouTube: false, timeout: true)
             }
             group.addTask {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
-                return Resolved(url: nil, dur: 0, timeout: false, tick: true)
+                return Resolved(chain: [], isYouTube: false, timeout: false, tick: true)
             }
             var got: [Resolved] = []
             for await r in group {
                 if r.timeout { group.cancelAll(); break }
                 if r.tick {
-                    // بعد ٣ ثوانٍ: إن عندنا رابط نبدأ فورًا ولا ننتظر الثاني
-                    if got.contains(where: { $0.url != nil }) { group.cancelAll(); break }
+                    // بعد ٣ ثوانٍ: إن عندنا مصدر جاهز نبدأ فورًا ولا ننتظر الثاني
+                    if got.contains(where: { !$0.chain.isEmpty }) { group.cancelAll(); break }
                     continue
                 }
                 got.append(r)
@@ -146,25 +156,38 @@ final class Player: ObservableObject {
             return got
         }
         guard token == playToken, current == track, !Task.isCancelled else { return }
-        let wins = results.compactMap { r in r.url.map { ($0, r.dur) } }
-        guard let first = wins.first else {
+        let yt = results.first { $0.isYouTube }?.chain ?? []
+        let saavn = results.first { !$0.isYouTube }?.chain ?? []
+        var chain = yt + saavn
+        // فحص أول رابط بطلب صغير قبل إعلان «كاملة»؛ الفاشل يُحذف ونجرّب التالي
+        while let first = chain.first {
+            if await probeStream(first.0) { break }
+            chain.removeFirst()
+            guard token == playToken, current == track else { return }
+        }
+        guard let first = chain.first else {
             isFull = false; loadingFull = false
             fullError = "ما لقينا نسخة كاملة، معاينة ٣٠ ثانية"
             playPreview(track)
             return
         }
-        if wins.count > 1 { alternate = wins[1] }
-        resolvedCache[track.trackId] = (first.0, first.1, Date())
+        streamChain = Array(chain.dropFirst())
         playStream(first.0, track: track, duration: first.1, token: token)
     }
 
     private func playStream(_ url: URL, track: Track, duration: Double, token: Int) {
+        streamAttempt += 1
+        let attempt = streamAttempt
         let item = AVPlayerItem(url: url)
         item.preferredForwardBufferDuration = 4
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.next(auto: true) }
+        }
+        NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleStreamFailure(track: track, token: token, attempt: attempt) }
         }
         av.automaticallyWaitsToMinimizeStalling = false
         av.replaceCurrentItem(with: item)
@@ -174,20 +197,32 @@ final class Player: ObservableObject {
         time = 0
         av.play(); isPlaying = true
         updateNowPlaying()
-        // حارس علوق: إن لم يتحرك الوقت خلال ٦ ثوانٍ جرّب البديل ثم المعاينة
+        // حارس علوق: إن لم يتحرك الوقت خلال ٧ ثوانٍ جرّب البديل ثم إعادة الحل ثم المعاينة
         Task {
-            try? await Task.sleep(nanoseconds: 6_000_000_000)
-            guard token == self.playToken, self.current == track else { return }
+            try? await Task.sleep(nanoseconds: 7_000_000_000)
+            guard token == self.playToken, self.current == track, attempt == self.streamAttempt else { return }
             if self.time < 0.5 {
-                if let alt = self.alternate {
-                    self.alternate = nil
-                    self.playStream(alt.0, track: track, duration: alt.1, token: token)
-                } else {
-                    self.isFull = false; self.loadingFull = false
-                    self.fullError = "علّق البث الكامل، معاينة ٣٠ ثانية"
-                    self.playPreview(track)
-                }
+                self.handleStreamFailure(track: track, token: token, attempt: attempt)
             }
+        }
+    }
+
+    // فشل البث: البديل التالي في السلسلة، ثم إعادة حلّ مرة واحدة، والمعاينة أخيرًا
+    private func handleStreamFailure(track: Track, token: Int, attempt: Int) {
+        guard token == playToken, current == track, attempt == streamAttempt,
+              handledAttempt != attempt else { return }
+        handledAttempt = attempt
+        if !streamChain.isEmpty {
+            let next = streamChain.removeFirst()
+            playStream(next.0, track: track, duration: next.1, token: token)
+        } else if !reResolveUsed {
+            reResolveUsed = true
+            loadingFull = true
+            loadTask = Task { await self.resolveAndPlay(track, token: token) }
+        } else {
+            isFull = false; loadingFull = false
+            fullError = "علّق البث الكامل، معاينة ٣٠ ثانية"
+            playPreview(track)
         }
     }
 
