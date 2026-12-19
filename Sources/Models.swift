@@ -25,12 +25,17 @@ struct LyricLine: Identifiable {
 }
 
 @MainActor
+final class PlaybackClock: ObservableObject {
+}
+
+@MainActor
 final class Player: ObservableObject {
+    let clock = PlaybackClock()
+    var time: Double { get { clock.time } set { clock.time = newValue } }
+    var duration: Double { get { clock.duration } set { clock.duration = newValue } }
     @Published var current: Track?
     @Published var queue: [Track] = []
     @Published var isPlaying = false
-    @Published var time: Double = 0
-    @Published var duration: Double = 30
     @Published var lyrics: [LyricLine] = []
     @Published var favorites: [Track] = []
     @Published var playlists: [String: [Track]] = [:]
@@ -201,8 +206,13 @@ final class Player: ObservableObject {
 func searchTracks(_ term: String) async -> [Track] {
     var comps = URLComponents(string: "https://itunes.apple.com/search")!
     comps.queryItems = [.init(name: "term", value: term), .init(name: "media", value: "music"),
-                        .init(name: "entity", value: "song"), .init(name: "limit", value: "40")]
+                        .init(name: "entity", value: "song"), .init(name: "limit", value: "50"), .init(name: "country", value: "SA")]
     guard let url = comps.url, let (data, _) = try? await URLSession.shared.data(from: url),
           let r = try? JSONDecoder().decode(SearchResponse.self, from: data) else { return [] }
-    return r.results.filter { $0.previewUrl != nil }
+    var seen = Set<Int>(); var artists = [String: Int](); var out: [Track] = []
+    for t in r.results where t.previewUrl != nil && !seen.contains(t.trackId) {
+        if (artists[t.artistName] ?? 0) >= 2 { continue }
+        seen.insert(t.trackId); artists[t.artistName, default: 0] += 1; out.append(t)
+    }
+    return out
 }
