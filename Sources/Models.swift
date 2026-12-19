@@ -26,6 +26,8 @@ struct LyricLine: Identifiable {
 
 @MainActor
 final class PlaybackClock: ObservableObject {
+    @Published var time: Double = 0
+    @Published var duration: Double = 30
 }
 
 @MainActor
