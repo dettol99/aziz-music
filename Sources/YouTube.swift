@@ -11,9 +11,22 @@ struct YTMatch {
 // the video whose duration best matches the track.
 func searchYouTube(_ track: Track) async -> [YTMatch] {
     // بحث واحد أولًا (الأسرع)، والثاني فقط إن لم يوجد مرشح مطابق المدة
-    let first = await searchOnce("\(track.artistName) \(track.trackName) official audio", track: track)
+    let first = await searchOnce("\(track.artistName) \(track.trackName) official audio -karaoke -instrumental", track: track)
     if !first.isEmpty { return first }
-    return await searchOnce("\(track.artistName) \(track.trackName)", track: track)
+    return await searchOnce("\(track.artistName) \(track.trackName) -karaoke -instrumental", track: track)
+}
+
+
+// استبعاد الكاريوكي/الموسيقى فقط نهائيًا من أي مصدر (يوتيوب وSaavn):
+// عنوان أو قناة/فنان فيه كلمات كاريوكي = مرفوض، إلا إن كانت الأغنية نفسها كذلك.
+func isKaraokeOrInstrumental(_ text: String, track: Track) -> Bool {
+    let t = text.lowercased()
+    let own = (track.trackName + " " + (track.collectionName ?? "")).lowercased()
+    let keywords = ["karaoke", "instrumental", "no vocals", "without vocals",
+                    "vocal removed", "off vocal", "minus one", "backing track",
+                    "sing along", "sing-along", "piano karaoke", "guitar karaoke",
+                    "كاريوكي", "بدون غناء", "موسيقى فقط", "نسخة موسيقية"]
+    return keywords.contains { t.contains($0) && !own.contains($0) }
 }
 
 private func searchOnce(_ query: String, track: Track) async -> [YTMatch] {
@@ -32,7 +45,8 @@ private func searchOnce(_ query: String, track: Track) async -> [YTMatch] {
     collectVideos(root, into: &found)
     guard !found.isEmpty else { return [] }
     let target = track.duration
-    let scored = found.map { m -> (YTMatch, Double) in
+    let clean = found.filter { !isKaraokeOrInstrumental($0.title, track: track) }
+    let scored = clean.map { m -> (YTMatch, Double) in
         var score = abs(m.duration - target)
         let t = m.title.lowercased()
         if t.contains("official audio") { score -= 15 }
@@ -190,6 +204,11 @@ func fetchSaavnURL(_ track: Track) async -> URL? {
         guard let name = r["name"] as? String,
               let links = r["downloadUrl"] as? [[String: Any]],
               let link = (links.first { ($0["quality"] as? String) == "160kbps" } ?? links.last)?["link"] as? String
+        else { return nil }
+        let album = (r["album"] as? [String: Any])?["name"] as? String ?? ""
+        let artists = ((r["artists"] as? [String: Any])?["primary"] as? [[String: Any]] ?? [])
+            .compactMap { $0["name"] as? String }.joined(separator: " ")
+        guard !isKaraokeOrInstrumental(name + " " + album + " " + artists, track: track)
         else { return nil }
         let dur = Double(r["duration"] as? String ?? "") ?? 0
         // رفض اختلاف المدة بأكثر من ١٠ ثوانٍ أو مدة مجهولة
