@@ -48,9 +48,12 @@ struct GlassBackground: View {
             Circle().fill(.cyan.opacity(0.75)).frame(width: 560).blur(radius: 130).offset(x: 380, y: 400)
             Circle().fill(.pink.opacity(0.8)).frame(width: 480).blur(radius: 120).offset(x: 300, y: -280)
             if let art = player.current?.artwork {
-                CachedImage(url: art).blur(radius: 90).saturation(2.0).opacity(0.8)
+                CachedImage(url: art).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped().blur(radius: 90).saturation(2.0).opacity(0.75)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
         .ignoresSafeArea()
     }
 }
@@ -78,40 +81,54 @@ struct ContentView: View {
     @State var section: AppSection = .home
     @State var showPlayer = false
     var body: some View {
-        ZStack(alignment: .bottom) {
-            GlassBackground()
-            HStack(spacing: 0) {
-                sidebar.frame(width: 262)
-                detail.frame(maxWidth: .infinity, maxHeight: .infinity)
+        GeometryReader { geo in
+            ZStack {
+                GlassBackground()
+                HStack(spacing: 0) {
+                    sidebar.frame(width: 262, height: geo.size.height)
+                    detail.frame(width: geo.size.width - 262, height: geo.size.height)
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+                if !showPlayer, player.isFull || player.loadingFull {
+                    YTView().frame(width: 160, height: 90)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .position(x: 262 + 96, y: geo.size.height - 150)
+                }
+                if player.current != nil, !showPlayer {
+                    MiniPlayer { showPlayer = true }
+                        .frame(width: geo.size.width - 262 - 32)
+                        .position(x: 262 + (geo.size.width - 262) / 2, y: geo.size.height - 48)
+                }
+                if showPlayer {
+                    PlayerView(clock: player.clock) { showPlayer = false }
+                        .environmentObject(player)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .transition(.move(edge: .bottom))
+                }
             }
-            YTView()
-                .frame(width: player.isFull ? 160 : 1, height: player.isFull ? 90 : 1)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .opacity(player.isFull ? 1 : 0.01)
-                .padding(.leading, 286).padding(.bottom, 104)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if player.current != nil {
-                MiniPlayer { showPlayer = true }
-                    .padding(.leading, 286).padding(.trailing, 16).padding(.bottom, 14)
-            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
         }
-        .fullScreenCover(isPresented: $showPlayer) { PlayerView(clock: player.clock).environmentObject(player) }
+        .ignoresSafeArea(.container, edges: .bottom)
         .preferredColorScheme(.dark)
         .tint(.white)
         .environment(\.layoutDirection, .leftToRight)
-        .onReceive(NotificationCenter.default.publisher(for: .openPlayer)) { _ in showPlayer = true }
+        .onReceive(NotificationCenter.default.publisher(for: .openPlayer)) { _ in
+            withAnimation(.easeInOut(duration: 0.3)) { showPlayer = true }
+        }
         .task {
             let args = ProcessInfo.processInfo.arguments
             if args.contains("-demoPlayer") {
-                let tracks = await searchTracks("top hits")
+                let tracks = await searchTracks("Dua Lipa New Rules")
                 if let first = tracks.first {
                     player.play(first, in: tracks)
-                    try? await Task.sleep(nanoseconds: 2_500_000_000)
-                    if player.lyrics.isEmpty {
-                        player.lyrics = (0..<8).map { LyricLine(time: Double($0 * 4), text: "سطر كلمات تجريبي رقم \($0 + 1) يمشي مع الأغنية") }
-                    }
+                    try? await Task.sleep(nanoseconds: 6_000_000_000)
                     showPlayer = true
                 }
+            }
+            if args.contains("-demoHome") {
+                let tracks = await searchTracks("Dua Lipa New Rules")
+                if let first = tracks.first { player.play(first, in: tracks) }
             }
         }
     }
@@ -132,8 +149,8 @@ struct ContentView: View {
             sideRow(.settings)
         }
         .foregroundStyle(.white)
-        .padding(18)
-        .frame(maxHeight: .infinity, alignment: .top)
+        .padding(.horizontal, 18).padding(.top, 54).padding(.bottom, 90)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(.white.opacity(0.10))
         .overlay(alignment: .trailing) { Rectangle().fill(.white.opacity(0.25)).frame(width: 1) }
     }
