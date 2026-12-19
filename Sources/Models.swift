@@ -67,6 +67,8 @@ final class Player: ObservableObject {
     private var playStartedAt: Date?
     private var resolveCache: [Int: (chain: [(URL, Double)], date: Date)] = [:]
     private var prefetching = Set<Int>()
+    private var rejectedStreamURLs = Set<String>() // بث ثبت أنه غلط (مدة مضاعفة مثلًا)
+    private var currentStreamURL: URL?
 
     init() {
         load(); setupAudio()
@@ -81,8 +83,20 @@ final class Player: ObservableObject {
                 guard let self else { return }
                 let t = self.av.currentTime().seconds
                 self.time = t.isFinite ? max(t, 0) : 0
-                // المدة المعروضة هي مدة البث الفعلية متى عرفها المشغّل
-                if let d = self.av.currentItem?.duration.seconds, d.isFinite, d > 0 { self.duration = d }
+                // المدة المعروضة هي مدة البث الفعلية متى عرفها المشغّل، بشرط
+                // أن تركب مع مدة الأغنية: بث مدته ضعفها (Adele ‏9:29 بدل
+                // 4:45) مرشح غلط يُرفض ويُجرَّب البديل، لا يُعرض ولا يتكرر
+                if let d = self.av.currentItem?.duration.seconds, d.isFinite, d > 0 {
+                    let expected = self.current?.duration ?? 0
+                    if self.isFull, expected > 0, abs(d - expected) > 12 {
+                        if let cur = self.current {
+                            self.handleStreamFailure(track: cur, token: self.playToken,
+                                                     attempt: self.streamAttempt)
+                        }
+                    } else {
+                        self.duration = d
+                    }
+                }
                 if self.time > self.duration { self.time = self.duration }
                 if self.loadingFull, self.time > 0.3 {
                     self.loadingFull = false
@@ -127,21 +141,29 @@ final class Player: ObservableObject {
            Date().timeIntervalSince(hit.date) < 25 * 60, !hit.chain.isEmpty {
             return hit.chain
         }
+        let banned = rejectedStreamURLs
         let chain: [(URL, Double)] = await withTaskGroup(of: [(URL, Double)].self) { group in
             group.addTask {
-                if let u = await fetchSaavnURL(track) { return [(u, track.duration)] }
+                if let u = await fetchSaavnURL(track),
+                   !banned.contains(u.absoluteString) { return [(u, track.duration)] }
                 return []
             }
             group.addTask {
                 let cands = await searchYouTube(track)
-                let top = Array(cands.prefix(3))
+                let top = Array(cands.prefix(4))
                 return await withTaskGroup(of: [(URL, Double)].self) { inner in
                     for c in top {
                         inner.addTask {
-                            guard let st = await fetchYouTubeStream(videoId: c.videoId) else { return [] }
+                            guard let st = await fetchYouTubeStream(
+                                videoId: c.videoId, expectedDuration: track.duration)
+                            else { return [] }
                             var ch: [(URL, Double)] = []
-                            if let hls = st.hls { ch.append((hls, c.duration)) }
-                            if let audio = st.audio { ch.append((audio, c.duration)) }
+                            if let hls = st.hls, !banned.contains(hls.absoluteString) {
+                                ch.append((hls, c.duration))
+                            }
+                            if let audio = st.audio, !banned.contains(audio.absoluteString) {
+                                ch.append((audio, c.duration))
+                            }
                             return ch
                         }
                     }
@@ -153,7 +175,7 @@ final class Player: ObservableObject {
                 }
             }
             group.addTask {
-                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
                 return []
             }
             for await r in group where !r.isEmpty {
@@ -166,13 +188,27 @@ final class Player: ObservableObject {
         return chain
     }
 
-    // حلّ مسبق هادئ لأغاني ظاهرة حتى تبدأ فورًا عند الضغط
+    // حلّ مسبق هادئ لأغاني ظاهرة حتى تبدأ فورًا عند الضغط — بحد أقصى ٣
+    // بالتوازي: عشرة دفعة واحدة كانت تزحم الشبكة وتبطئ الأغنية المضغوطة
     func prefetch(_ tracks: [Track]) {
-        for t in tracks.prefix(10) where resolveCache[t.trackId] == nil && !prefetching.contains(t.trackId) {
-            prefetching.insert(t.trackId)
-            Task(priority: .utility) {
-                _ = await self.resolveChain(t)
-                self.prefetching.remove(t.trackId)
+        let pending = tracks.prefix(10).filter {
+            resolveCache[$0.trackId] == nil && !prefetching.contains($0.trackId)
+        }
+        for t in pending { prefetching.insert(t.trackId) }
+        guard !pending.isEmpty else { return }
+        Task(priority: .utility) {
+            var queue = Array(pending)
+            await withTaskGroup(of: Void.self) { group in
+                func launchNext() {
+                    guard !queue.isEmpty else { return }
+                    let t = queue.removeFirst()
+                    group.addTask {
+                        _ = await self.resolveChain(t)
+                        await MainActor.run { self.prefetching.remove(t.trackId) }
+                    }
+                }
+                for _ in 0..<3 { launchNext() }
+                for await _ in group { launchNext() }
             }
         }
     }
@@ -196,6 +232,7 @@ final class Player: ObservableObject {
 
     private func playStream(_ url: URL, track: Track, duration: Double, token: Int) {
         streamAttempt += 1
+        currentStreamURL = url
         let attempt = streamAttempt
         let item = AVPlayerItem(url: url)
         item.preferredForwardBufferDuration = 2
@@ -232,6 +269,7 @@ final class Player: ObservableObject {
         guard token == playToken, current == track, attempt == streamAttempt,
               handledAttempt != attempt else { return }
         handledAttempt = attempt
+        if let bad = currentStreamURL { rejectedStreamURLs.insert(bad.absoluteString) }
         resolveCache[track.trackId] = nil
         if !streamChain.isEmpty {
             let next = streamChain.removeFirst()
