@@ -19,6 +19,11 @@ func searchYouTube(_ track: Track) async -> [YTMatch] {
     for m in first + second where !seen.contains(m.videoId) {
         seen.insert(m.videoId); merged.append(m)
     }
+    if merged.isEmpty {
+        // احتياط أخير بتسامح مدة أوسع للرسمي فقط (نتائج البحث تختلف بالمنطقة)
+        merged = await searchOnce("\(track.trackName) \(track.artistName) topic",
+                                  track: track, tolerance: 10)
+    }
     // الأقرب مدة والأكثر رسمية أولًا (الترتيب داخل كل بحث محفوظ بالدرجة)
     return merged.sorted { score($0, track: track) < score($1, track: track) }
 }
@@ -66,7 +71,7 @@ func isAlternateVersion(_ text: String, track: Track) -> Bool {
     return keywords.contains { t.contains($0) && !own.contains($0) }
 }
 
-private func searchOnce(_ query: String, track: Track) async -> [YTMatch] {
+private func searchOnce(_ query: String, track: Track, tolerance: Double = 3) async -> [YTMatch] {
     guard let url = URL(string: "https://www.youtube.com/youtubei/v1/search?prettyPrint=false") else { return [] }
     var req = URLRequest(url: url, timeoutInterval: 5)
     req.httpMethod = "POST"
@@ -94,7 +99,7 @@ private func searchOnce(_ query: String, track: Track) async -> [YTMatch] {
         guard target > 0 else { return false }
         let diff = abs(m.duration - target)
         let t = m.title.lowercased()
-        return diff <= 3 || (diff <= 6 && (t.contains("topic") || t.contains("official audio")
+        return diff <= tolerance || (diff <= tolerance + 3 && (t.contains("topic") || t.contains("official audio")
             || t.contains("| " + track.artistName.lowercased())))
     }.map { $0.0 }
 }
