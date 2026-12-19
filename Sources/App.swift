@@ -102,7 +102,7 @@ struct ContentView: View {
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
-        .background(.ultraThinMaterial.opacity(0.55))
+        .background(Color.white.opacity(0.10))
         .foregroundStyle(.white)
     }
 
