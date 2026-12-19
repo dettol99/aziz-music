@@ -11,7 +11,15 @@ struct YTMatch {
 // Search YouTube via the public Innertube endpoint (no API key) and pick
 // the video whose duration best matches the track.
 func searchYouTube(_ track: Track) async -> YTMatch? {
-    let query = "\(track.artistName) \(track.trackName) official audio"
+    for query in ["\(track.artistName) \(track.trackName) official audio",
+                  "\(track.artistName) \(track.trackName) audio",
+                  "\(track.artistName) \(track.trackName)"] {
+        if let m = await searchOnce(query, track: track) { return m }
+    }
+    return nil
+}
+
+private func searchOnce(_ query: String, track: Track) async -> YTMatch? {
     guard let url = URL(string: "https://www.youtube.com/youtubei/v1/search?prettyPrint=false") else { return nil }
     var req = URLRequest(url: url)
     req.httpMethod = "POST"
@@ -34,7 +42,7 @@ func searchYouTube(_ track: Track) async -> YTMatch? {
         if t.contains("lyrics") || t.contains("live") || t.contains("cover") || t.contains("remix") { score += 20 }
         return (m, score)
     }.sorted { $0.1 < $1.1 }
-    guard let best = scored.first, target == 0 || abs(best.0.duration - target) <= 25 else { return nil }
+    guard let best = scored.first, target == 0 || abs(best.0.duration - target) <= 45 else { return nil }
     return best.0
 }
 
@@ -62,6 +70,7 @@ final class YTEngine: NSObject, ObservableObject, WKScriptMessageHandler {
     var onTime: ((Double, Double) -> Void)?
     var onEnded: (() -> Void)?
     var onError: (() -> Void)?
+    var onPlaying: (() -> Void)?
     private var ready = false
     private var pendingVideo: String?
     private var pollTimer: Timer?
@@ -72,7 +81,7 @@ final class YTEngine: NSObject, ObservableObject, WKScriptMessageHandler {
         config.mediaTypesRequiringUserActionForPlayback = []
         webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 180), configuration: config)
         super.init()
-        config.userContentController.add(self, name: "yt")
+        webView.configuration.userContentController.add(self, name: "yt")
         webView.scrollView.isScrollEnabled = false
         webView.isOpaque = false
         webView.backgroundColor = .clear
@@ -85,7 +94,7 @@ final class YTEngine: NSObject, ObservableObject, WKScriptMessageHandler {
         var player;
         function onYouTubeIframeAPIReady(){
           player = new YT.Player('p',{width:'100%',height:'100%',
-            playerVars:{playsinline:1,controls:0,rel:0,modestbranding:1},
+            playerVars:{playsinline:1,controls:0,rel:0,modestbranding:1,autoplay:1,origin:'https://www.youtube.com'},
             events:{onReady:function(){window.webkit.messageHandlers.yt.postMessage({type:'ready'})},
                     onStateChange:function(e){window.webkit.messageHandlers.yt.postMessage({type:'state',state:e.data})},
                     onError:function(e){window.webkit.messageHandlers.yt.postMessage({type:'error',code:e.data})}}});
@@ -136,6 +145,7 @@ final class YTEngine: NSObject, ObservableObject, WKScriptMessageHandler {
                 if let v = self.pendingVideo { self.pendingVideo = nil; self.load(videoId: v) }
             case "state":
                 if (dict["state"] as? Int) == 0 { self.onEnded?() }
+                if (dict["state"] as? Int) == 1 { self.onPlaying?() }
             case "error":
                 self.onError?()
             default: break
