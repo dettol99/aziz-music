@@ -111,9 +111,8 @@ final class YTEngine: NSObject, ObservableObject, WKScriptMessageHandler {
 
     func load(videoId: String) {
         currentId = videoId
-        guard let url = URL(string: "https://www.youtube-nocookie.com/embed/\(videoId)?autoplay=1&playsinline=1&controls=1&rel=0&modestbranding=1") else { return }
+        guard let url = URL(string: "https://www.youtube.com/embed/\(videoId)?autoplay=1&playsinline=1&controls=1&rel=0&modestbranding=1") else { return }
         var req = URLRequest(url: url)
-        req.setValue("https://www.youtube.com/", forHTTPHeaderField: "Referer")
         webView.load(req)
     }
     func play() { webView.evaluateJavaScript("document.querySelector('video')?.play()") }
