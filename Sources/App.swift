@@ -5,7 +5,22 @@ import UIKit
 struct AzizMusicApp: App {
     @StateObject var player = Player()
     var body: some Scene {
-        WindowGroup { ContentView().environmentObject(player) }
+        WindowGroup {
+            if ProcessInfo.processInfo.arguments.contains("-demoLandscape") {
+                // لقطات المحاكي بالعرض: تخطيط آيباد أفقي كامل مصغّر ليناسب
+                // شاشة المحاكي العمودية (المحاكي لا يدور بـsimctl)
+                GeometryReader { geo in
+                    let scale = min(geo.size.width / 1366, geo.size.height / 1024)
+                    ContentView().environmentObject(player)
+                        .frame(width: 1366, height: 1024)
+                        .scaleEffect(scale)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                }
+                .background(Color.black.ignoresSafeArea())
+            } else {
+                ContentView().environmentObject(player)
+            }
+        }
     }
 }
 
