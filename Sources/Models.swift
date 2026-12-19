@@ -116,7 +116,7 @@ final class Player: ObservableObject {
                 self.isPlaying = true
                 // إن لم يبدأ المشغّل فعليًا خلال 15 ثانية ارجع للمعاينة مع سبب ظاهر
                 Task {
-                    try? await Task.sleep(nanoseconds: 15_000_000_000)
+                    try? await Task.sleep(nanoseconds: 25_000_000_000)
                     guard token == self.playToken, self.isFull, self.loadingFull else { return }
                     self.isFull = false; self.loadingFull = false
                     self.fullError = "لم تبدأ الكاملة، معاينة ٣٠ ثانية"
