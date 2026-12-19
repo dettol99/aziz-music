@@ -5,7 +5,7 @@ struct PlayerView: View {
     @ObservedObject var clock: PlaybackClock
     var onClose: () -> Void = {}
     @State var mode = 0 // 0 lyrics, 1 queue
-    @AppStorage("lyricsSize") var lyricsSize = 36.0
+    @AppStorage("lyricsSize2") var lyricsSize = 44.0
     @State var dominant = Color(red: 0.25, green: 0.12, blue: 0.2)
     @State var dominantBottom = Color(red: 0.18, green: 0.09, blue: 0.15)
     @State var lyricsEntered = false
@@ -163,7 +163,7 @@ CachedImage(url: player.current?.artwork)
         GeometryReader { pane in
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 30) {
+                VStack(alignment: .leading, spacing: 36) {
                     if player.lyrics.isEmpty {
                         if player.lyricsLoading {
                             Text("···").font(.system(size: 34, weight: .bold)).opacity(0.55)
@@ -306,8 +306,8 @@ CachedImage(url: t.artwork)
         var h: CGFloat = 0, sat: CGFloat = 0, bri: CGFloat = 0, a: CGFloat = 0
         avg.getHue(&h, saturation: &sat, brightness: &bri, alpha: &a)
         // إضاءة البوستر كما هي تقريبًا: الفاتح يبقى فاتحًا والغامق يغمق شوي بس
-        let topBri = min(max(bri, 0.34), 0.82)
-        let satC = min(sat * 1.15, 0.72)
+        let topBri = min(max(bri, 0.3), 0.72)
+        let satC = min(sat * 0.8, 0.5)
         withAnimation(.easeInOut(duration: 0.8)) {
             dominant = Color(hue: h, saturation: satC, brightness: topBri)
             dominantBottom = Color(hue: h, saturation: satC, brightness: topBri * 0.86)
@@ -411,9 +411,9 @@ struct LyricLineView: View {
                                    / Double(max(unit.charCount, 1)), 0), 1)
                 let alpha: Double
                 switch state {
-                case .active: alpha = 0.36 + 0.64 * frac
-                case .past: alpha = 0.5
-                case .future: alpha = distance == 1 ? 0.55 : 0.34
+                case .active: alpha = 0.48 + 0.52 * frac
+                case .past: alpha = 0.58
+                case .future: alpha = distance == 1 ? 0.66 : 0.5
                 }
                 // الوحدة الجارية تكبر ثم تصغر — تحويل بصري حول مركزها فقط،
                 // لا يمسّ مواضع البقية فلا يهتز السطر
@@ -559,15 +559,17 @@ struct ArtworkBackdrop: View {
                 .frame(width: over.width, height: over.height)
                 .scaleEffect(breathe)
                 .offset(x: dx, y: dy)
-                .blur(radius: 55)
-                .saturation(1.22)
+                .blur(radius: 72)
+                .saturation(0.72)
+                .brightness(-0.06)
             Image(uiImage: img).resizable().scaledToFill()
                 .frame(width: over.width, height: over.height)
                 .scaleEffect(breathe * 1.18)
                 .rotationEffect(.degrees(180))
                 .offset(x: dx2, y: dy2)
-                .blur(radius: 70)
-                .saturation(1.28)
+                .blur(radius: 88)
+                .saturation(0.78)
+                .brightness(-0.05)
                 .opacity(0.34)
         }
         .frame(width: size.width, height: size.height)
