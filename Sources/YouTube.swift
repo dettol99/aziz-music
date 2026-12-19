@@ -10,17 +10,21 @@ struct YTMatch {
 
 // Search YouTube via the public Innertube endpoint (no API key) and pick
 // the video whose duration best matches the track.
-func searchYouTube(_ track: Track) async -> YTMatch? {
+func searchYouTube(_ track: Track) async -> [YTMatch] {
+    var out: [YTMatch] = []
     for query in ["\(track.artistName) \(track.trackName) official audio",
                   "\(track.artistName) \(track.trackName) audio",
                   "\(track.artistName) \(track.trackName)"] {
-        if let m = await searchOnce(query, track: track) { return m }
+        for m in await searchOnce(query, track: track) where !out.contains(where: { $0.videoId == m.videoId }) {
+            out.append(m)
+        }
+        if out.count >= 6 { break }
     }
-    return nil
+    return Array(out.prefix(6))
 }
 
-private func searchOnce(_ query: String, track: Track) async -> YTMatch? {
-    guard let url = URL(string: "https://www.youtube.com/youtubei/v1/search?prettyPrint=false") else { return nil }
+private func searchOnce(_ query: String, track: Track) async -> [YTMatch] {
+    guard let url = URL(string: "https://www.youtube.com/youtubei/v1/search?prettyPrint=false") else { return [] }
     var req = URLRequest(url: url)
     req.httpMethod = "POST"
     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -30,10 +34,10 @@ private func searchOnce(_ query: String, track: Track) async -> YTMatch? {
     ]
     req.httpBody = try? JSONSerialization.data(withJSONObject: body)
     guard let (data, _) = try? await URLSession.shared.data(for: req),
-          let root = try? JSONSerialization.jsonObject(with: data) else { return nil }
+          let root = try? JSONSerialization.jsonObject(with: data) else { return [] }
     var found: [YTMatch] = []
     collectVideos(root, into: &found)
-    guard !found.isEmpty else { return nil }
+    guard !found.isEmpty else { return [] }
     let target = track.duration
     let scored = found.map { m -> (YTMatch, Double) in
         var score = abs(m.duration - target)
@@ -44,8 +48,7 @@ private func searchOnce(_ query: String, track: Track) async -> YTMatch? {
         if t.contains("lyrics") || t.contains("live") || t.contains("cover") || t.contains("remix") { score += 20 }
         return (m, score)
     }.sorted { $0.1 < $1.1 }
-    guard let best = scored.first, target == 0 || abs(best.0.duration - target) <= 45 else { return nil }
-    return best.0
+    return scored.filter { target == 0 || abs($0.0.duration - target) <= 45 }.map { $0.0 }
 }
 
 private func collectVideos(_ node: Any, into found: inout [YTMatch]) {
@@ -88,6 +91,12 @@ final class YTEngine: NSObject, ObservableObject, WKScriptMessageHandler {
               window.webkit.messageHandlers.yt.postMessage({type:'playing'});}
           }
         },250);
+        setInterval(function(){
+          var t=document.body?document.body.innerText:'';
+          if((t.indexOf('unavailable')>=0||t.indexOf('Error code')>=0)&&!window.__err){
+            window.__err=true;
+            window.webkit.messageHandlers.yt.postMessage({type:'error'});}
+        },500);
         document.addEventListener('ended',function(){
           window.webkit.messageHandlers.yt.postMessage({type:'ended'});},true);
         """, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
@@ -123,6 +132,7 @@ final class YTEngine: NSObject, ObservableObject, WKScriptMessageHandler {
                 }
             case "playing": self.onPlaying?()
             case "ended": self.onEnded?()
+            case "error": self.onError?()
             default: break
             }
         }
