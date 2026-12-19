@@ -18,7 +18,7 @@ struct Track: Identifiable, Codable, Hashable {
 
 struct SearchResponse: Decodable { let results: [Track] }
 
-struct LyricWord { let time: Double; let text: String }
+struct LyricWord { let time: Double; var end: Double; let text: String }
 
 struct LyricLine: Identifiable {
     let id = UUID()
@@ -263,6 +263,12 @@ final class Player: ObservableObject {
         av.play(); isPlaying = true; time = 0
     }
 
+    // وقت المشغّل الحقيقي الآن — للكلمات إطارًا بإطار بلا تأخير مؤقّت
+    func currentTimeNow() -> Double {
+        let t = av.currentTime().seconds
+        return t.isFinite ? max(t, 0) : time
+    }
+
     func toggle() {
         if isPlaying { av.pause() } else { av.play() }
         isPlaying.toggle()
@@ -294,6 +300,11 @@ final class Player: ObservableObject {
 
     func fetchLyrics(_ track: Track) async {
         lyrics = []
+        // ٠) توقيت كلمات حقيقي (Apple/Musixmatch عبر LyricsPlus) — يركب مع
+        // الغناء فعلًا ويبدأ معه لا مع المقدمة الموسيقية
+        if let lines = await fetchWordTimedLyrics(track), !lines.isEmpty {
+            lyrics = lines; return
+        }
         // 1) تطابق دقيق
         var comps = URLComponents(string: "https://lrclib.net/api/get")!
         comps.queryItems = [
@@ -329,6 +340,47 @@ final class Player: ObservableObject {
         }
     }
 
+    // LyricsPlus: كلمات بتوقيت كل كلمة/مقطع من Apple Music وغيرها
+    private func fetchWordTimedLyrics(_ track: Track) async -> [LyricLine]? {
+        var comps = URLComponents(string: "https://lyricsplus.binimum.org/v2/lyrics/get")!
+        comps.queryItems = [
+            .init(name: "title", value: track.trackName),
+            .init(name: "artist", value: track.artistName),
+            .init(name: "source", value: "apple,lyricsplus,musixmatch-word,qq,deezer,musixmatch")
+        ]
+        guard let url = comps.url,
+              let (data, resp) = try? await URLSession.shared.data(
+                for: URLRequest(url: url, timeoutInterval: 10)),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let arr = obj["lyrics"] as? [[String: Any]], !arr.isEmpty else { return nil }
+        // تحقق المدة: نسخة مختلفة المدة = توقيت غلط، ارفضها
+        if let meta = obj["metadata"] as? [String: Any],
+           let total = meta["totalDuration"] as? String {
+            let parts = total.split(separator: ":").compactMap { Double($0) }
+            if parts.count == 2, track.duration > 0,
+               abs(parts[0] * 60 + parts[1] - track.duration) > 12 { return nil }
+        }
+        let lines: [LyricLine] = arr.compactMap { item in
+            guard let ms = item["time"] as? Double,
+                  let text = item["text"] as? String,
+                  !text.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+            var words: [LyricWord] = []
+            if let syl = item["syllabus"] as? [[String: Any]] {
+                for w in syl {
+                    guard let wt = w["time"] as? Double,
+                          let wd = w["duration"] as? Double,
+                          let wx = w["text"] as? String, !wx.isEmpty else { continue }
+                    words.append(LyricWord(time: wt / 1000, end: (wt + wd) / 1000, text: wx))
+                }
+            }
+            return LyricLine(time: ms / 1000, text: text, words: words)
+        }
+        // لا نقبلها إلا إن حملت توقيت كلمات فعليًا في أغلب الأسطر
+        let timed = lines.filter { $0.words.count > 1 }.count
+        return timed >= max(lines.count / 2, 1) ? lines : nil
+    }
+
     private func lyricsFrom(_ url: URL) async -> [LyricLine]? {
         guard let (data, _) = try? await URLSession.shared.data(from: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -353,11 +405,14 @@ final class Player: ObservableObject {
                 let word = after.split(separator: "<").first.map(String.init) ?? ""
                 if tag.count == 2, let wm = Double(tag[0]), let ws = Double(tag[1]),
                    !word.trimmingCharacters(in: .whitespaces).isEmpty {
-                    words.append(LyricWord(time: wm * 60 + ws, text: word))
+                    words.append(LyricWord(time: wm * 60 + ws, end: wm * 60 + ws + 1.5, text: word))
                 }
                 rest = String(rest[..<lt]) + after
             }
             let text = rest.trimmingCharacters(in: .whitespaces)
+            for k in words.indices where k + 1 < words.count {
+                words[k].end = words[k + 1].time
+            }
             return text.isEmpty ? nil : LyricLine(time: m * 60 + sec, text: text, words: words)
         }
     }
