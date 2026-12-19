@@ -504,7 +504,7 @@ struct ArtistsView: View {
 }
 
 struct SettingsView: View {
-    @AppStorage("lyricsSize") var lyricsSize = 36.0
+    @AppStorage("lyricsSize2") var lyricsSize = 44.0
     @AppStorage("quality") var quality = "عالية"
     var body: some View {
         ScrollView {
@@ -512,7 +512,7 @@ struct SettingsView: View {
                 Text("الإعدادات").font(.system(size: 40, weight: .bold)).foregroundStyle(.white)
                 VStack(alignment: .leading, spacing: 16) {
                     Text("حجم الكلمات: \(Int(lyricsSize))").bold()
-                    Slider(value: $lyricsSize, in: 24...48)
+                    Slider(value: $lyricsSize, in: 28...56)
                     Text("التشغيل").bold()
                     Picker("التشغيل", selection: $quality) {
                         Text("الكاملة أولًا").tag("عالية")
