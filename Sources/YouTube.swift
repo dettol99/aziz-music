@@ -77,48 +77,63 @@ final class YTEngine: NSObject, ObservableObject, WKScriptMessageHandler {
     var onEnded: (() -> Void)?
     var onError: (() -> Void)?
     var onPlaying: (() -> Void)?
-    private var currentId: String?
+    private var ready = false
+    private var pending: String?
+    private var pollTimer: Timer?
 
     override init() {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
-        let script = WKUserScript(source: """
-        setInterval(function(){
-          var v=document.querySelector('video');
-          if(v&&v.duration>0){
-            window.webkit.messageHandlers.yt.postMessage({type:'time',t:v.currentTime,d:v.duration,paused:v.paused});
-            if(!v.paused&&!window.__playing){window.__playing=true;
-              window.webkit.messageHandlers.yt.postMessage({type:'playing'});}
-          }
-        },250);
-        setInterval(function(){
-          var t=document.body?document.body.innerText:'';
-          if((t.indexOf('unavailable')>=0||t.indexOf('Error code')>=0||t.indexOf('152')>=0)&&!window.__err){
-            window.__err=true;
-            window.webkit.messageHandlers.yt.postMessage({type:'error'});}
-        },500);
-        document.addEventListener('ended',function(){
-          window.webkit.messageHandlers.yt.postMessage({type:'ended'});},true);
-        """, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
-        config.userContentController.addUserScript(script)
         webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 180), configuration: config)
         super.init()
         webView.configuration.userContentController.add(self, name: "yt")
         webView.scrollView.isScrollEnabled = false
-        webView.customUserAgent = "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+        let html = """
+        <!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>html,body{margin:0;padding:0;background:#000;overflow:hidden}#p{width:100vw;height:100vh}</style></head>
+        <body><div id="p"></div>
+        <script src="https://www.youtube.com/iframe_api"></script>
+        <script>
+        var player;
+        function onYouTubeIframeAPIReady(){
+          player = new YT.Player('p',{width:'100%',height:'100%',
+            playerVars:{playsinline:1,controls:1,rel:0,modestbranding:1,autoplay:1,origin:'https://www.youtube.com'},
+            events:{onReady:function(){window.webkit.messageHandlers.yt.postMessage({type:'ready'})},
+                    onStateChange:function(e){window.webkit.messageHandlers.yt.postMessage({type:'state',state:e.data})},
+                    onError:function(e){window.webkit.messageHandlers.yt.postMessage({type:'error',code:e.data})}}});
+        }
+        function load(id){ if(player&&player.loadVideoById)player.loadVideoById(id); }
+        function play(){ if(player)player.playVideo(); }
+        function pause(){ if(player)player.pauseVideo(); }
+        function seek(t){ if(player)player.seekTo(t,true); }
+        function vol(v){ if(player)player.setVolume(v); }
+        function info(){ if(!player||!player.getCurrentTime)return null;
+          return {t:player.getCurrentTime(),d:player.getDuration()}; }
+        </script></body></html>
+        """
+        webView.loadHTMLString(html, baseURL: URL(string: "https://www.youtube.com"))
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.poll() }
+        }
     }
 
     func load(videoId: String) {
-        currentId = videoId
-        guard let url = URL(string: "https://www.youtube.com/embed/\(videoId)?autoplay=1&playsinline=1&controls=1&rel=0&modestbranding=1") else { return }
-        var req = URLRequest(url: url)
-        webView.load(req)
+        if ready { webView.evaluateJavaScript("load('\(videoId)')") }
+        else { pending = videoId }
     }
-    func play() { webView.evaluateJavaScript("document.querySelector('video')?.play()") }
-    func pause() { webView.evaluateJavaScript("document.querySelector('video')?.pause()") }
-    func seek(_ t: Double) { webView.evaluateJavaScript("var v=document.querySelector('video'); if(v)v.currentTime=\(t);") }
-    func setVolume(_ v: Float) { webView.evaluateJavaScript("var v=document.querySelector('video'); if(v)v.volume=\(v);") }
+    func play() { webView.evaluateJavaScript("play()") }
+    func pause() { webView.evaluateJavaScript("pause()") }
+    func seek(_ t: Double) { webView.evaluateJavaScript("seek(\(t))") }
+    func setVolume(_ v: Float) { webView.evaluateJavaScript("vol(\(Int(v * 100)))") }
+
+    private func poll() {
+        webView.evaluateJavaScript("info()") { [weak self] result, _ in
+            guard let self, let dict = result as? [String: Any],
+                  let t = dict["t"] as? Double, let d = dict["d"] as? Double, d > 0 else { return }
+            Task { @MainActor in self.onTime?(t, d) }
+        }
+    }
 
     nonisolated func userContentController(_ controller: WKUserContentController,
                                            didReceive message: WKScriptMessage) {
@@ -126,12 +141,12 @@ final class YTEngine: NSObject, ObservableObject, WKScriptMessageHandler {
               let type = dict["type"] as? String else { return }
         Task { @MainActor in
             switch type {
-            case "time":
-                if let t = dict["t"] as? Double, let d = dict["d"] as? Double, d > 0 {
-                    self.onTime?(t, d)
-                }
-            case "playing": self.onPlaying?()
-            case "ended": self.onEnded?()
+            case "ready":
+                self.ready = true
+                if let v = self.pending { self.pending = nil; self.load(videoId: v) }
+            case "state":
+                if (dict["state"] as? Int) == 0 { self.onEnded?() }
+                if (dict["state"] as? Int) == 1 { self.onPlaying?() }
             case "error": self.onError?()
             default: break
             }
