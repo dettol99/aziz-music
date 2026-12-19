@@ -48,7 +48,10 @@ final class Player: ObservableObject {
     private var timer: Timer?
     @Published var isFull = false
     @Published var loadingFull = false
+    @Published var fullError: String?
     private var playToken = 0
+    private var advancing = false
+    private var endObserver: NSObjectProtocol?
 
     init() {
         load(); setupAudio()
@@ -63,7 +66,12 @@ final class Player: ObservableObject {
         YTEngine.shared.onError = { [weak self] in
             guard let self, self.isFull, let c = self.current else { return }
             self.isFull = false; self.loadingFull = false
+            self.fullError = "تعذّرت الكاملة، معاينة ٣٠ ثانية"
             self.playPreview(c)
+        }
+        YTEngine.shared.onPlaying = { [weak self] in
+            guard let self, self.isFull else { return }
+            self.isPlaying = true; self.loadingFull = false; self.fullError = nil
         }
     }
 
@@ -74,8 +82,7 @@ final class Player: ObservableObject {
             Task { @MainActor in
                 guard let self, !self.isFull else { return }
                 self.time = self.av.currentTime().seconds.isFinite ? self.av.currentTime().seconds : 0
-                if let d = self.av.currentItem?.duration.seconds, d.isFinite, d > 0 { self.duration = d }
-                if self.duration > 0, self.time >= self.duration - 0.15, self.isPlaying { self.next(auto: true) }
+                if let d = self.av.currentItem?.duration.seconds, d.isFinite, d > 0, d < 120 { self.duration = d }
             }
         }
     }
@@ -85,7 +92,7 @@ final class Player: ObservableObject {
         if !list.isEmpty { queue = list }
         playToken += 1
         let token = playToken
-        isFull = false; loadingFull = true; time = 0
+        isFull = false; loadingFull = true; time = 0; fullError = nil; advancing = false; av.pause()
         duration = track.duration > 0 ? track.duration : 30
         Task { await fetchLyrics(track) }
         updateNowPlaying()
@@ -103,10 +110,20 @@ final class Player: ObservableObject {
                 self.av.pause()
                 self.isFull = true
                 self.duration = match.duration
+                self.loadingFull = true
                 YTEngine.shared.load(videoId: match.videoId)
                 YTEngine.shared.setVolume(self.volume)
                 self.isPlaying = true
+                // إن لم يبدأ المشغّل فعليًا خلال 15 ثانية ارجع للمعاينة مع سبب ظاهر
+                Task {
+                    try? await Task.sleep(nanoseconds: 15_000_000_000)
+                    guard token == self.playToken, self.isFull, self.loadingFull else { return }
+                    self.isFull = false; self.loadingFull = false
+                    self.fullError = "لم تبدأ الكاملة، معاينة ٣٠ ثانية"
+                    self.playPreview(track)
+                }
             } else {
+                self.fullError = "ما لقينا نسخة كاملة مطابقة، معاينة ٣٠ ثانية"
                 self.playPreview(track)
             }
         }
@@ -114,8 +131,18 @@ final class Player: ObservableObject {
 
     func playPreview(_ track: Track) {
         guard let s = track.previewUrl, let url = URL(string: s) else { return }
-        av.replaceCurrentItem(with: AVPlayerItem(url: url))
+        let item = AVPlayerItem(url: url)
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, !self.isFull else { return }
+                self.next(auto: true)
+            }
+        }
+        av.replaceCurrentItem(with: item)
         av.volume = volume
+        duration = 30
         av.play(); isPlaying = true; time = 0
     }
 
@@ -135,7 +162,11 @@ final class Player: ObservableObject {
     }
 
     func next(auto: Bool = false) {
-        guard let c = current, let i = queue.firstIndex(of: c) else { return }
+        if auto {
+            guard !advancing else { return }
+            advancing = true
+        }
+        guard let c = current, let i = queue.firstIndex(of: c) else { advancing = false; return }
         if auto && repeatMode == 2 { seek(0); if isFull { YTEngine.shared.play() } else { av.play() }; isPlaying = true; return }
         var n = i + 1
         if shuffle { n = Int.random(in: 0..<max(queue.count, 1)) }
@@ -150,6 +181,7 @@ final class Player: ObservableObject {
 
     func fetchLyrics(_ track: Track) async {
         lyrics = []
+        // 1) تطابق دقيق
         var comps = URLComponents(string: "https://lrclib.net/api/get")!
         comps.queryItems = [
             .init(name: "artist_name", value: track.artistName),
@@ -157,11 +189,43 @@ final class Player: ObservableObject {
             .init(name: "album_name", value: track.collectionName ?? ""),
             .init(name: "duration", value: String(Int(track.duration)))
         ]
-        guard let url = comps.url,
-              let (data, _) = try? await URLSession.shared.data(from: url),
+        if let url = comps.url, let lines = await lyricsFrom(url) { lyrics = lines; return }
+        // 2) بحث بديل بلا ألبوم/مدة: أقرب مدة فيها كلمات متزامنة
+        var sc = URLComponents(string: "https://lrclib.net/api/search")!
+        sc.queryItems = [.init(name: "track_name", value: track.trackName),
+                         .init(name: "artist_name", value: track.artistName)]
+        if let url = sc.url,
+           let (data, _) = try? await URLSession.shared.data(from: url),
+           let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+            let cands = arr.filter { ($0["syncedLyrics"] as? String)?.isEmpty == false }
+                .sorted { abs(($0["duration"] as? Double ?? 0) - track.duration)
+                        < abs(($1["duration"] as? Double ?? 0) - track.duration) }
+            if let best = cands.first, let synced = best["syncedLyrics"] as? String {
+                lyrics = parseLRC(synced); return
+            }
+        }
+        // 3) بحث عام بالاسم فقط
+        var qc = URLComponents(string: "https://lrclib.net/api/search")!
+        qc.queryItems = [.init(name: "q", value: "\(track.artistName) \(track.trackName)")]
+        if let url = qc.url,
+           let (data, _) = try? await URLSession.shared.data(from: url),
+           let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+           let best = arr.first(where: { ($0["syncedLyrics"] as? String)?.isEmpty == false }),
+           let synced = best["syncedLyrics"] as? String {
+            lyrics = parseLRC(synced)
+        }
+    }
+
+    private func lyricsFrom(_ url: URL) async -> [LyricLine]? {
+        guard let (data, _) = try? await URLSession.shared.data(from: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let synced = obj["syncedLyrics"] as? String else { return }
-        lyrics = synced.split(separator: "\n").compactMap { line in
+              let synced = obj["syncedLyrics"] as? String, !synced.isEmpty else { return nil }
+        let lines = parseLRC(synced)
+        return lines.isEmpty ? nil : lines
+    }
+
+    private func parseLRC(_ synced: String) -> [LyricLine] {
+        synced.split(separator: "\n").compactMap { line in
             let s = String(line)
             guard s.hasPrefix("["), let close = s.firstIndex(of: "]") else { return nil }
             let stamp = s[s.index(after: s.startIndex)..<close]
